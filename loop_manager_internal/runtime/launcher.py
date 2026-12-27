@@ -44,7 +44,10 @@ def launch(args,root,store,state,configuration):
                     seen.add(revision)
                     with process_lock(state,name=f'runtime-{revision}.lock'):
                         runtime=revision_runtime.prepare(repository,state,revision)
-                    argv=[sys.executable,'-u',str(runtime/'loop_manager.py'),
+                        # manual과 run은 같은 버전을 동시에 사용하므로 준비 잠금과 사용 기간을 분리한다.
+                        usage=state/f'using-{revision}-{token}'
+                        usage.touch(exist_ok=False)
+                    argv=[sys.executable,'-B','-u',str(runtime/'loop_manager.py'),
                           '--state-dir',str(state),'--config',str(configuration),'--runtime-child',
                           '--runtime-origin',repository.remote,'--runtime-base',repository.base,
                           '--runtime-sha',revision,'--runtime-token',token,'--runtime-lock',lock_name]
@@ -52,8 +55,16 @@ def launch(args,root,store,state,configuration):
                         argv+=['run',*(['--skip-if-running'] if args.skip_if_running else []),*args.repositories]
                     else:
                         argv+=['manual','start',args.repository,args.plan_id]
-                    result=subprocess.run(argv,env=dict(os.environ,LOOP_MANAGER_HANDOFF_PATH=str(receipt)),check=False)
+                    try:
+                        result=subprocess.run(argv,env=dict(os.environ,LOOP_MANAGER_HANDOFF_PATH=str(receipt)),check=False)
+                    finally:
+                        usage.unlink(missing_ok=True)
                     if result.returncode!=revision_runtime.HANDOFF_EXIT:
+                        if args.command=='run' and result.returncode==0:
+                            try:
+                                revision_runtime.prune(repository,state,revision)
+                            except OSError as error:
+                                print(f'runtime 정리 보류: {error}',file=sys.stderr)
                         return result.returncode
                     revision=revision_runtime.consume_handoff(receipt,token,revision)
             finally:

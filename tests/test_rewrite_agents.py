@@ -5,10 +5,13 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 from types import SimpleNamespace
 
 from loop_manager_internal.agents.runner import Agent,arguments,decode_events,decision,instructions
+from loop_manager_internal.agents.context import documents,context_input
+from loop_manager_internal.catalog.observer import catalog,Document
+from tests.support.rewrite_fixtures import requirement,plan
 from loop_manager_internal.storage.state import Store
 from loop_manager_internal.execution.processes import run
 from loop_manager_internal.execution.validation import verify_command,verify
@@ -16,6 +19,121 @@ from loop_manager_internal.config.settings import Settings
 
 
 class AgentContractTests(unittest.TestCase):
+    def test_design_outline_excludes_examples_and_preserves_full_work_scope(self):
+        text=('\ufeff# 설계\n도입 본문\n## 정책\n~~~md\n# 예시\n~~~~\n'
+              '<!--\n## 주석\n-->\n### 복구\n복구 본문\n````\n```\n# 예시\n````\n## 권한\n끝')
+        with tempfile.TemporaryDirectory() as directory:
+            docs=[Document(f'docs/{name}.md',name,text) for name in ('PRODUCT','ARCHITECTURE')]
+            snapshot=catalog('base',[*docs,requirement(),plan()])
+            (Path(directory)/'docs').mkdir()
+            for doc in docs:
+                (Path(directory)/doc.path).write_bytes(text.replace('\n','\r\n').encode())
+            for selected in (None,snapshot.plans['G-001']):
+                inputs=documents(snapshot,selected,worktree=directory)
+                for doc in docs:
+                    index=inputs[doc.path]
+                    self.assertEqual(index.splitlines()[1:],['1-2 # 설계','3-9 ## 정책','10-15 ### 복구','16-17 ## 권한'])
+                    self.assertNotIn('본문',index)
+                self.assertEqual(inputs[requirement().path],requirement().text)
+                if selected:
+                    self.assertEqual(inputs[plan().path],plan().text)
+
+    def test_design_body_change_resends_index_and_stale_file_falls_back_per_document(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory)/'docs').mkdir()
+            product=Document('docs/PRODUCT.md','oid1','# 제품\n## 요금\n무료\n')
+            design=Document('docs/ARCHITECTURE.md','arch','# 설계\n## 저장\n상세 구조\n')
+            for doc in (product,design):
+                (Path(directory)/doc.path).write_text(doc.text,encoding='utf-8')
+            def build(doc,previous):
+                inputs=documents(catalog('base',[doc,design]),worktree=directory)
+                return context_input(inputs,previous,None,directory)
+            _,saved=build(product,{})
+            unchanged,_=build(product,saved)
+            self.assertNotIn(product.path,unchanged)
+            changed=Document(product.path,'oid2',product.text.replace('무료','유료'))
+            stale,_=build(changed,{})
+            self.assertIn('유료',stale)
+            self.assertNotIn('무료',stale)
+            self.assertNotIn('상세 구조',stale)
+            path=Path(directory)/product.path
+            path.write_text(changed.text,encoding='utf-8')
+            delta,_=build(changed,saved)
+            self.assertIn('## 요금',delta)
+            self.assertNotIn('유료',delta)
+            self.assertNotIn(design.path,delta)
+            path.unlink()
+            self.assertIn('유료',build(changed,saved)[0])
+
+    def test_unlinked_summary_requires_access_to_current_full_document(self):
+        with tempfile.TemporaryDirectory() as directory:
+            extra=requirement('R-002')
+            text='# [R-002] 기타\n\n## Summary\n요약\n\n## Requirement\n전문만의 조건'
+            snapshot=catalog('base',[plan(),requirement(),Document(extra.path,'extra',text)])
+            path=Path(directory)/extra.path
+            path.parent.mkdir(parents=True)
+            selected=snapshot.plans['G-001']
+            path.write_text(text,encoding='utf-8')
+            short=documents(snapshot,selected,worktree=directory)
+            self.assertIn('요약',short[extra.path])
+            self.assertNotIn('전문만의 조건',short[extra.path])
+            self.assertEqual(short[requirement().path],requirement().text)
+            path.write_text('stale',encoding='utf-8')
+            self.assertEqual(documents(snapshot,selected,worktree=directory)[extra.path],text)
+
+    def test_review_delta_requires_same_base_and_keeps_removed_documents_visible(self):
+        repository=Mock(base='main')
+        repository.git.return_value='diff'
+        prior='a'*40
+        _,saved=context_input({'R':'text'}, {},(repository,'base',prior),'work')
+        delta,_=context_input({'R':'text'},saved,(repository,'base','b'*40),'work')
+        repository.git.assert_called_with('diff',prior,'HEAD',cwd='work')
+        delta,_=context_input({},saved,(repository,'base','b'*40),'work')
+        self.assertIn('제외: R',delta)
+        repository.git.assert_called_with('diff','origin/main...HEAD',cwd='work')
+        context_input({'R':'text'},saved,(repository,'changed','b'*40),'work')
+        repository.git.assert_called_with('diff','origin/main...HEAD',cwd='work')
+
+    def test_session_reuses_only_successful_inputs_and_quota_wait_survives_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            store=Store(root/'loop-manager.db')
+            store.initialize()
+            store.register('owner/repo',root,'remote','main','codex')
+            project={'repo':'owner/repo','provider':'codex'}
+            settings=SimpleNamespace(profile=lambda *args:('model','high'),fast=lambda *args:False,agent_timeout=30)
+            prompts=[]
+            def execute(argv,cwd,timeout,**kwargs):
+                prompts.append(kwargs['input_text'])
+                error={3:'session not found',5:'usage limit'}.get(len(prompts))
+                events=[{'type':'thread.started','thread_id':'abc'},
+                        {'type':'item.completed','item':{'type':'agent_message',
+                         'text':json.dumps({'result':'PASS','evidence':'ok'})}}]
+                if error:
+                    events.append({'type':'turn.failed','error':{'message':error}})
+                Path(kwargs['output_path']).write_text('\n'.join(map(json.dumps,events)),encoding='utf-8')
+                return SimpleNamespace(code=int(bool(error)),timed_out=False,output='')
+            def call():
+                agent=Agent(store,root,Path(__file__).resolve().parents[1],settings)
+                return agent.call(project,'G-001','reviewer',root,'검증',documents={'R':'원본 문서 내용 1234','G':str(len(prompts))})
+            with patch.dict(os.environ,{'CODEX_HOME':str(root/'absent')}), \
+                 patch('loop_manager_internal.agents.provider_home._owned_directory'), \
+                 patch('loop_manager_internal.agents.runner.run',side_effect=execute):
+                self.assertEqual(call().kind,'SUCCESS')
+                self.assertEqual(call().kind,'SUCCESS')
+                self.assertIn('원본 문서 내용 1234',prompts[0])
+                self.assertNotIn('원본 문서 내용 1234',prompts[1])
+                self.assertIn('G\n1',prompts[1])
+                self.assertEqual(call().kind,'SESSION_LOST')
+                self.assertEqual(call().kind,'SUCCESS')
+                self.assertIn('원본 문서 내용 1234',prompts[3])
+                self.assertEqual(call().kind,'USAGE_LIMIT')
+                self.assertEqual(call().kind,'USAGE_LIMIT')
+                self.assertEqual(len(prompts),5)
+                self.assertFalse(store.provider_waiting('claude'))
+                with patch('time.time',return_value=10**11):
+                    self.assertFalse(store.provider_waiting('codex'))
+
     def test_example_models_and_reachable_worker_profiles_are_complete(self):
         root=Path(__file__).resolve().parents[1]
         settings=Settings(root/'config/config.ini.example')
@@ -111,6 +229,8 @@ class AgentContractTests(unittest.TestCase):
                 'commands':{'windows':['tool','--check'],'posix':['other-tool','test']},
                 'inputs':['input.txt'],'environment':{'PROJECT_MODE':'test'}}),encoding='utf-8')
             specification = verify_command(root,30)
+            with patch.dict(os.environ,{'LOOP_MANAGER_HANDOFF_PATH':'a new path per launch'}):
+                self.assertEqual(specification.fingerprint,verify_command(root,30).fingerprint)
             self.assertTrue(specification.reusable)
             self.assertEqual(specification.environment['PROJECT_MODE'],'test')
             old = specification.fingerprint

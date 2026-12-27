@@ -39,6 +39,7 @@ class CoordinatorTests(unittest.TestCase):
         self.repository.snapshot.return_value=self.snapshot
         self.repository.plan_branches.return_value=[]
         self.repository.observation.side_effect=nullcontext
+        self.repository.track_generated.side_effect=lambda plan:nullcontext()
         self.repository.head.side_effect=lambda path:'sha:'+Path(path).name
         self.github=Mock()
         self.github.pulls.return_value=[]
@@ -59,6 +60,69 @@ class CoordinatorTests(unittest.TestCase):
                 db.execute("UPDATE exec_plans SET status='PR_OPEN' WHERE repo=? AND plan_id=?",(repo,item['plan_id']))
             return True
         self.coordinator.publish=publish
+
+    def test_reviewer_outage_keeps_verified_candidate_then_retries_review_only(self):
+        self.repository.snapshot.return_value=catalog('base',[requirement(),plan(),plan('G-002',draft=True)])
+        self.coordinator.worker=Mock(return_value=('CANDIDATE','ok','sha:G-001'))
+        self.coordinator.verify=Mock(return_value=(True,'ok'))
+        self.coordinator.reviewer=Mock(side_effect=[
+            SimpleNamespace(kind='TRANSIENT',message='network'),
+            SimpleNamespace(kind='SUCCESS',decision={'result':'PASS','evidence':'ok'})])
+        self.coordinator.run()
+        self.assertEqual(self.store.plan('owner/repo','G-001')['status'],'REVIEWING')
+        self.assertEqual([r['stage'] for r in self.store.rows('SELECT stage FROM validation_receipts')],['verify'])
+        with self.store.transaction() as db:
+            db.execute('UPDATE exec_plan_runs SET retry_after=NULL')
+        self.coordinator.run()
+        self.coordinator.worker.assert_called_once()
+        self.coordinator.verify.assert_called_once()
+        self.assertEqual(self.coordinator.reviewer.call_count,2)
+        self.assertEqual(self.published,['G-001'])
+
+    def test_repeat_failure_blocks_only_unchanged_input_and_evidence(self):
+        repo,identity='owner/repo','G-001'
+        for value,reason,expected in [('a','fail','WORKING'),('b','fail','WORKING'),
+                                      ('b','another','WORKING'),('b','another','BLOCKED')]:
+            with self.store.transaction() as db:
+                db.execute("UPDATE exec_plans SET status='VERIFYING' WHERE plan_id=?",(identity,))
+                db.execute('UPDATE exec_plan_runs SET retry_after=NULL WHERE plan_id=?',(identity,))
+            generation=self.store.claim(repo,identity,'VERIFYING','VERIFYING',value)
+            self.coordinator.candidate=Mock(return_value=(None,value))
+            result=Future()
+            result.set_result((False,reason))
+            self.coordinator.finish(('verify',repo,identity,generation,value),result)
+            self.assertEqual(self.store.plan(repo,identity)['status'],expected)
+        self.assertEqual(self.store.plan(repo,'G-002')['status'],'READY')
+        self.assertEqual(len(self.store.rows("SELECT 1 FROM notification_outbox WHERE event_key LIKE 'blocked:%'")),1)
+
+    def test_provider_wait_allows_verify_but_no_ai_dispatch(self):
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO external_jobs(job_key,repo,kind,target,expected_input) "
+                       "VALUES('quota:codex','owner/repo','quota','codex','9999999999')")
+            db.execute("UPDATE requirement_states SET judgment='REPLAN'")
+            db.execute("UPDATE exec_plans SET status='VERIFYING' WHERE plan_id='G-001'")
+            db.execute("UPDATE exec_plan_runs SET worktree=?,candidate_sha='sha:G-001' WHERE plan_id='G-001'",
+                       (str(self.root/'G-001'),))
+        self.coordinator.worker=Mock()
+        self.coordinator.verify=Mock(return_value=(True,'ok'))
+        self.coordinator.reviewer=Mock()
+        with patch('loop_manager_internal.application.coordinator.proposal') as planner:
+            self.coordinator.run()
+            planner.assert_not_called()
+        self.coordinator.verify.assert_called_once()
+        self.coordinator.worker.assert_not_called()
+        self.coordinator.reviewer.assert_not_called()
+        self.assertEqual(self.store.plan('owner/repo','G-001')['status'],'REVIEWING')
+
+    def test_invalid_verify_configuration_blocks_without_worker_correction(self):
+        self.repository.snapshot.return_value=catalog('base',[requirement(),plan(),plan('G-002',draft=True)])
+        self.coordinator.worker=Mock(return_value=('CANDIDATE','ok','sha:G-001'))
+        self.coordinator.candidate=Mock(side_effect=ValueError('필수 검증 경로 누락'))
+        self.coordinator.run()
+        self.coordinator.worker.assert_called_once()
+        current=self.store.plan('owner/repo','G-001')
+        self.assertEqual(current['status'],'BLOCKED')
+        self.assertIn('필수 검증 경로 누락',current['block_reason'])
 
     def test_worker_verify_reviewer_overlap_with_independent_limits(self):
         verified=threading.Event()

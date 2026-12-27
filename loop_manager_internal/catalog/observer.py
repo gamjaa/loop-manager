@@ -233,7 +233,7 @@ def synchronize(store, repo, snapshot):
             if old and (old['specification_fingerprint']!=definition or relevant & changed
                         or identity in snapshot.archived_plans and old['source_path']!=doc.path):
                 store.cancel_notifications(db,repo,identity)
-                db.execute('UPDATE exec_plan_runs SET generation=generation+1,input_fingerprint=NULL,worker_result=NULL '
+                db.execute('UPDATE exec_plan_runs SET generation=generation+1,input_fingerprint=NULL,worker_result=NULL,retry_after=NULL,last_error=NULL '
                            'WHERE repo=? AND plan_id=?',(repo,identity))
                 db.execute("UPDATE exec_plans SET status='READY',block_reason=NULL WHERE repo=? AND plan_id=?",
                            (repo,identity))

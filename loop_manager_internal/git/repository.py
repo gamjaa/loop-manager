@@ -4,9 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -25,6 +27,19 @@ class MergeConflict(GitError):
 
 class RemoteDeleted(GitError):
     """미완료 원격 브랜치 삭제. 사용자 복구 입력이 필요하다."""
+
+
+def remove_checkout(path):
+    def retry_readonly(function,name,error):
+        if (function is not os.unlink or not isinstance(error,PermissionError)
+                or not stat.S_ISREG(os.lstat(name).st_mode) or not Path(name).resolve().is_relative_to(path)):
+            raise error
+        os.chmod(name,stat.S_IWRITE)
+        function(name)
+    if os.name=='nt':
+        shutil.rmtree(path,onexc=retry_readonly)
+    else:
+        shutil.rmtree(path)
 
 
 def command(argv, cwd=None, *, data=None, timeout=120, check=True):
@@ -218,24 +233,76 @@ class Repository:
             db.execute("DELETE FROM external_jobs WHERE repo=? AND kind='push' AND target=?",(self.repo,branch))
         return candidate
 
-    def cleanup(self,path,branch):
+    def ignored_fingerprint(self,path):
+        names=self.git('ls-files','--others','--ignored','--exclude-standard','-z',cwd=path)
+        if not names:
+            return ''
+        root=Path(path).resolve()
+        digest=hashlib.sha256()
+        for name in names.rstrip('\0').split('\0'):
+            file=root/name
+            info=file.lstat()
+            if (not stat.S_ISREG(info.st_mode) or file.resolve()!=file
+                    or not file.is_relative_to(root) or '..' in file.parts):
+                return None
+            # 생성 시점만으로 개인 설정·키 파일의 소유권을 추정하지 않는다.
+            if not {'build','dist','target','out','bin','obj','cache','.cache','.gradle','node_modules',
+                    '__pycache__','.pytest_cache','.mypy_cache','.ruff_cache'}.intersection(Path(name).parts[:-1]):
+                return None
+            digest.update(repr((name,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)).encode())
+        return digest.hexdigest()
+
+    def generated_only(self,path,branch):
+        actual=self.ignored_fingerprint(path)
+        return actual=='' or bool(actual and self.store.rows(
+            "SELECT 1 FROM external_jobs WHERE repo=? AND kind='generated' AND target=? AND expected_input=? AND remote_result=?",
+            (self.repo,branch,str(path),actual)))
+
+    @contextmanager
+    def track_generated(self,plan):
+        path,branch=plan['worktree'],plan['branch']
+        try:
+            track=not plan.get('manual_mode') and self.generated_only(path,branch)
+        except (OSError,GitError):
+            track=False
+        yield
+        if track:
+            try:
+                digest=self.ignored_fingerprint(path)
+            except (OSError,GitError):
+                return
+            if digest:
+                with self.store.transaction() as db:
+                    db.execute("INSERT OR REPLACE INTO external_jobs(job_key,repo,kind,target,expected_input,remote_result,state) "
+                               "VALUES(?,?,'generated',?,?,?,'OBSERVED')",
+                               (f'generated:{self.repo}:{branch}',self.repo,branch,str(path),digest))
+
+    def cleanup(self,path,branch,*,merged_head=None):
+        if Path(path).is_symlink() or Path(path).resolve().parent!=(self.state_dir/'workspaces'/self.identity):
+            return False
         path = self.validate_workspace(path,branch)
+        if not (path/'.git').is_dir() or (path/'.git').resolve()!=path/'.git':
+            return False
         if self.dirty(path) or self.git('diff','--name-only','--diff-filter=U',cwd=path):
             return False
-        if self.git('ls-files','--others','--ignored','--exclude-standard',cwd=path):
+        head=self.head(path)
+        if head!=merged_head:
+            remote = self.remote_head(branch)
+            target=branch if remote else self.base
+            if remote is None:
+                remote=self.remote_head(self.base)
+            if remote is None:
+                return False
+            self.git('fetch','origin',f'refs/heads/{target}:refs/remotes/origin/{target}',cwd=path)
+            if command(['git','merge-base','--is-ancestor',head,remote],cwd=path,check=False).returncode:
+                return False
+        if self.git('rev-list','-1','--all','--not','--remotes',head,cwd=path):
             return False
-        remote = self.remote_head(branch)
-        target=branch if remote else self.base
-        if remote is None:
-            remote=self.remote_head(self.base)
-        if remote is None:
+        if not self.generated_only(path,branch) or self.head(path)!=head or self.dirty(path):
             return False
-        self.git('fetch','origin',f'refs/heads/{target}:refs/remotes/origin/{target}',cwd=path)
-        if command(['git','merge-base','--is-ancestor',self.head(path),remote],cwd=path,check=False).returncode:
+        if any((path/'.git'/name).exists() for name in ('MERGE_HEAD','rebase-merge','rebase-apply','index.lock','refs/stash','worktrees')):
             return False
-        if any((path/'.git'/name).exists() for name in ('MERGE_HEAD','rebase-merge','rebase-apply','index.lock')):
-            return False
-        shutil.rmtree(path)
+        remove_checkout(path)
         return True
 
     def defer_cleanup(self,path,branch):

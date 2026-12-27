@@ -14,6 +14,7 @@ import uuid
 
 from loop_manager_internal.agents.agent_provider_usage import codex_usage,claude_usage
 from loop_manager_internal.agents.agent_profiles import agent_environment
+from loop_manager_internal.agents.context import context_input
 from loop_manager_internal.execution.processes import run
 from loop_manager_internal.execution.validation_feedback import redact_secrets
 
@@ -119,6 +120,8 @@ def decode_events(provider,path):
                     usage = codex_usage(event)
                 if event.get('type') in ('error','turn.failed'):
                     error = True
+                    detail=event.get('error') or event
+                    message=str(detail.get('message') or detail) if isinstance(detail,dict) else str(detail)
             else:
                 if event.get('session_id'):
                     session = event['session_id']
@@ -148,17 +151,31 @@ class Agent:
     def __init__(self,store,state_dir,runtime_root,settings):
         self.store,self.state_dir,self.root,self.settings = store,Path(state_dir),Path(runtime_root),settings
 
-    def call(self,project,scope,role,worktree,prompt,*,generation=None,complexity='medium',risk='medium'):
+    def call(self,project,scope,role,worktree,prompt,*,generation=None,complexity='medium',risk='medium',
+             documents=None,review=None):
         provider = project['provider']
+        if self.store.provider_waiting(provider):
+            return AgentResult('USAGE_LIMIT',f'{provider} 사용 한도 대기 중')
         try:
             model,effort = self.settings.profile(provider,role,complexity,risk)
             guidance,instruction_hash = instructions(self.root,role)
         except (configparser.Error,ValueError,OSError) as error:
             return AgentResult('CONFIGURATION',redact_secrets(str(error)))
-        previous = self.store.rows('SELECT session_id FROM agent_calls WHERE repo=? AND scope=? AND role=? '
-                                   'AND provider=? AND model=? AND session_id IS NOT NULL ORDER BY created_at DESC LIMIT 1',
+        previous = self.store.rows('SELECT session_id,invocation_id,instruction_hash,result FROM agent_calls WHERE repo=? AND scope=? AND role=? '
+                                   'AND provider=? AND model=? ORDER BY created_at DESC LIMIT 1',
                                    (project['repo'],scope,role,provider,model))
-        session = previous[0]['session_id'] if previous else None
+        session = previous[0]['session_id'] if previous and previous[0]['instruction_hash']==instruction_hash else None
+        context_key=f'context:{project["repo"]}:{scope}:{role}'
+        context=None
+        if documents is not None:
+            prior={}
+            if session and previous[0]['result']=='SUCCESS':
+                saved=self.store.rows('SELECT remote_result FROM external_jobs WHERE job_key=? AND expected_input=?',
+                                      (context_key,previous[0]['invocation_id']))
+                if saved:
+                    prior=json.loads(saved[0]['remote_result'])
+            extra,context=context_input(documents,prior,review,worktree)
+            prompt+='\n\n'+extra
         invocation = uuid.uuid4().hex
         environment = agent_environment(provider,role,state_dir=self.state_dir,
                                         environment_variables=dict(os.environ))
@@ -204,6 +221,13 @@ class Agent:
                 except (ValueError,TypeError):
                     kind = 'INVALID_OUTPUT'
             with self.store.transaction() as db:
+                if context and kind=='SUCCESS' and (new_session or session):
+                    db.execute("INSERT OR REPLACE INTO external_jobs(job_key,repo,kind,target,expected_input,remote_result,state) "
+                               "VALUES(?,?,'context',?,?,?,'OBSERVED')",
+                               (context_key,project['repo'],scope,invocation,json.dumps(context)))
+                if kind=='USAGE_LIMIT':
+                    db.execute("INSERT OR REPLACE INTO external_jobs(job_key,repo,kind,target,expected_input) "
+                               "VALUES(?,?,'quota',?,?)",('quota:'+provider,project['repo'],provider,str(time.time()+900)))
                 db.execute('UPDATE agent_calls SET session_id=?,input_tokens=?,cache_read_tokens=?,cache_write_tokens=?,'
                            'output_tokens=?,result=? WHERE invocation_id=?',
                            (new_session or session,usage.input_tokens if usage else None,

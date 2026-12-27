@@ -36,7 +36,7 @@ class CompletionTests(unittest.TestCase):
             github=Mock()
             events=[]
             github.update_usage.side_effect=lambda *args:events.append('usage')
-            repository.cleanup.side_effect=lambda *args:events.append('cleanup') or True
+            repository.cleanup.side_effect=lambda *args,**kwargs:events.append('cleanup') or True
             self.assertEqual(complete(store,repository,github,snapshot),[])
             self.assertEqual(events,['usage','cleanup'])
             self.assertFalse(store.rows('SELECT * FROM agent_calls'))
@@ -96,8 +96,12 @@ class CompletionTests(unittest.TestCase):
                     db.execute('UPDATE exec_plan_runs SET worktree=? WHERE plan_id=?',(str(work),identity))
             repository=Mock(repo='owner/repo',state_dir=root)
             repository.cleanup.side_effect=[False,True]
+            with store.transaction() as db:
+                db.execute("INSERT INTO agent_calls(invocation_id,repo,scope,role,provider,model,instruction_hash,created_at) "
+                           "VALUES('example','owner/repo','G-001','worker','codex','model','hash',1)")
             github=Mock()
             complete(store,repository,github,snapshot)
+            self.assertFalse(store.rows('SELECT * FROM agent_calls'))
             self.assertEqual(store.plan('owner/repo','G-001')['worktree'],str(root/'G-001'))
             self.assertIsNone(store.plan('owner/repo','G-002')['worktree'])
             self.assertEqual((root/'G-001/user.txt').read_text(encoding='utf-8'),'사용자 작업')

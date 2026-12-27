@@ -49,6 +49,9 @@ def verify_command(worktree,timeout):
         argv = ['pwsh','-NoProfile','-File',str(script)] if os.name=='nt' else ['bash',str(script)]
         cwd,supplied,declared_inputs = root,{},None
     environment = dict(os.environ,**supplied)
+    # 매 실행마다 달라지는 Manager 인계 파일은 프로젝트 검증 입력이 아니다.
+    if 'LOOP_MANAGER_HANDOFF_PATH' not in supplied:
+        environment.pop('LOOP_MANAGER_HANDOFF_PATH',None)
     fingerprint = hashlib.sha256(json.dumps([argv,str(cwd),environment,values],sort_keys=True).encode())
     reusable = isinstance(declared_inputs,list) and bool(declared_inputs)
     if reusable:

@@ -6,6 +6,7 @@ from pathlib import Path
 import time
 
 from loop_manager_internal.agents.runner import Agent,instructions
+from loop_manager_internal.agents.context import documents
 from loop_manager_internal.catalog.observer import synchronize,planning_targets,parse_plan,Document
 from loop_manager_internal.execution.processes import still_running,VerifyTerminationUncertain
 from loop_manager_internal.execution.validation import verify_command,verify,fingerprint
@@ -103,6 +104,19 @@ class Coordinator:
             else:
                 db.execute('UPDATE projects SET last_error=? WHERE repo=?',(message,repo))
 
+    def block(self,plan,reason):
+        repo,identity=plan['repo'],plan['plan_id']
+        if not self.store.apply(repo,identity,plan['generation'],plan['input_fingerprint'],
+                                plan['status'],'BLOCKED',reason=reason):
+            return
+        if plan['request_kind'] in ('manual_complete','unblock'):
+            action='재개 불가' if plan['request_kind']=='unblock' else '수동 제출에 사용자 조치가 필요합니다'
+            self.store.finish_request(repo,identity,plan['request_id'],f'{action}: {reason}')
+        else:
+            with self.store.transaction() as db:
+                self.store.notify(db,f'blocked:{repo}:{identity}:{plan["generation"]}',repo,identity,
+                                  f'{identity} 사용자 조치 필요: {reason}')
+
     def live_process(self,repo,identity):
         return running(self.store,repo,identity)
 
@@ -194,6 +208,9 @@ class Coordinator:
                 with self.store.transaction() as db:
                     updated = db.execute("UPDATE exec_plans SET status='READY',block_reason=NULL WHERE repo=? AND plan_id=? "
                                          "AND status='BLOCKED'",(repo,identity)).rowcount
+                    if updated:
+                        db.execute('DELETE FROM validation_receipts WHERE repo=? AND plan_id=? AND success=0',(repo,identity))
+                        db.execute('UPDATE exec_plan_runs SET retry_after=NULL,last_error=NULL WHERE repo=? AND plan_id=?',(repo,identity))
                 if not updated:
                     self.store.finish_request(repo,identity,row['request_id'],'재개 거부: 현재 상태가 변경됐습니다.')
             elif kind=='manual_complete':
@@ -286,10 +303,7 @@ class Coordinator:
         if current['generation']!=generation or current['status']!='WORKING':
             return ('STALE',None,None)
         effective=self.workspace_definition(repo,plan)
-        document = snapshot.plans[plan['plan_id']]['document']
-        sources='\n\n'.join(f'[{key}] {item["document"].path}\n{item["document"].text}' for key,item in
-                              sorted(snapshot.requirements.items(),key=lambda pair:int(pair[0][2:]),reverse=True))
-        sources+='\n\n'+'\n\n'.join(item.text for item in snapshot.specifications.values())
+        base_plan=snapshot.plans[plan['plan_id']]
         prompt = (f'선택 G: {plan["plan_id"]}\n현재 base: {snapshot.revision}\n'
                   '선택 G와 최신 관련 Requirement·현재 브랜치 사용자 변경을 보존하며 구현·관련 테스트를 완료하세요. '
                   '실제 충돌 규칙만 높은 R-ID가 우선하며 미확정 정책은 사용자 판단을 요청합니다. '
@@ -297,10 +311,11 @@ class Coordinator:
                   '최종 응답은 result(CANDIDATE/CHECKPOINT/USER_DECISION/UNRESOLVABLE_CONFLICT), evidence, '
                   'tests(실제 targeted test 결과 또는 미실행 사유)의 JSON입니다. '
                   'CHECKPOINT는 Verify/Review 성공이 아닙니다.\n'
-                  f'현재 base 계획:\n{document.text}\n현재 활성 Requirement 전문 (실제 충돌 규칙만 높은 ID 우선):\n{sources}\n'
                   f'이전 교정 근거:\n{plan.get("last_error") or "없음"}')
-        result = self.agent.call(repository.project,plan['plan_id'],'worker',plan['worktree'],prompt,
-                                 generation=generation,complexity=effective['complexity'],risk=effective['risk'])
+        with repository.track_generated(plan):
+            result = self.agent.call(repository.project,plan['plan_id'],'worker',plan['worktree'],prompt,
+                                     documents=documents(snapshot,base_plan,worktree=plan['worktree']),
+                                     generation=generation,complexity=effective['complexity'],risk=effective['risk'])
         latest=self.latest_inputs(repo)
         current = self.store.plan(repo,plan['plan_id'])
         if (current['generation']!=generation or current['input_fingerprint']!=input_fingerprint
@@ -322,6 +337,8 @@ class Coordinator:
             return ('INVALID_OUTPUT','실제 관련 테스트 결과 또는 미실행 사유가 필요합니다.',None)
         sha = repository.commit(plan['worktree'],plan['branch'],f'{plan["plan_id"]}: {plan["title"]}')
         evidence = outcome['evidence']+'\n'+outcome['tests']
+        if outcome['result']=='CHECKPOINT' and sha==current['candidate_sha'] and current['published']:
+            return ('NO_PROGRESS',evidence,None)
         with self.store.transaction() as db:
             saved = db.execute('UPDATE exec_plan_runs SET candidate_sha=?,worker_result=? WHERE repo=? AND plan_id=? '
                                'AND generation=? AND input_fingerprint=?',
@@ -362,7 +379,8 @@ class Coordinator:
             with self.store.transaction() as db:
                 db.execute('UPDATE exec_plan_runs SET process_pid=NULL,process_identity=NULL WHERE repo=? AND plan_id=? AND generation=?',
                            (repo,plan['plan_id'],generation))
-        return verify(specification,on_started=started,on_stopped=stopped)
+        with self.repositories[repo].track_generated(plan):
+            return verify(specification,on_started=started,on_stopped=stopped)
 
     def reviewer(self,repo,plan,generation,input_fingerprint):
         receipts = self.store.rows("SELECT evidence FROM validation_receipts WHERE repo=? AND plan_id=? AND stage='verify' AND success=1",
@@ -371,16 +389,14 @@ class Coordinator:
             raise StateError('현재 후보의 Verify 성공 근거가 없습니다.')
         repository = self.repositories[repo]
         changed = repository.git('diff','--name-only',f'origin/{repository.base}...HEAD',cwd=plan['worktree'])
-        diff = repository.git('diff',f'origin/{repository.base}...HEAD',cwd=plan['worktree'])
+        snapshot=self.catalogs[repo]
         prompt = (f'{plan["plan_id"]} 현재 후보 {plan["candidate_sha"]}를 독립 검토하세요. '
                   '변경·명세·관련 테스트·아래 실제 Verify 근거를 확인하고 전체 Verify를 반복하지 마세요. '
                   '파일을 수정하지 않습니다. 최종 응답은 result(PASS/FAIL/USER_DECISION), evidence의 JSON입니다.\n'
-                  f'Verify 근거:\n{receipts[0]["evidence"]}\n변경 파일:\n{changed}\n'
-                  f'현재 diff (길면 앞부분; 필요한 파일은 직접 읽으세요):\n{diff[:60000]}\n'
-                  '현재 base의 활성 Requirement (브랜치 편집과 함께 대조):\n'+
-                  '\n\n'.join(item['document'].text for _,item in sorted(self.catalogs[repo].requirements.items()))+
-                  '\n\n'+'\n\n'.join(item.text for item in self.catalogs[repo].specifications.values()))
+                  f'Verify 근거:\n{receipts[0]["evidence"]}\n변경 파일:\n{changed}\n')
         return self.agent.call(self.repositories[repo].project,plan['plan_id'],'reviewer',plan['worktree'],prompt,
+                               documents=documents(snapshot,snapshot.plans[plan['plan_id']],worktree=plan['worktree']),
+                               review=(repository,snapshot.revision,plan['candidate_sha']),
                                generation=generation)
 
     def publish(self,repo,plan,input_fingerprint):
@@ -453,7 +469,8 @@ class Coordinator:
             future.result()
             return
         plan = self.store.plan(repo,identity)
-        if plan['generation']!=generation or plan['input_fingerprint']!=input_fingerprint or plan['status'] in TERMINAL:
+        expected={'worker':'WORKING','verify':'VERIFYING','reviewer':'REVIEWING'}[kind]
+        if plan['generation']!=generation or plan['input_fingerprint']!=input_fingerprint or plan['status']!=expected:
             return
         result = future.result()
         if kind in ('verify','reviewer') and self.candidate(repo,plan)[1]!=input_fingerprint:
@@ -464,13 +481,7 @@ class Coordinator:
             if outcome=='STALE':
                 return
             if outcome in ('BLOCKED','CONFIGURATION'):
-                self.store.apply(repo,identity,generation,input_fingerprint,'WORKING','BLOCKED',reason=evidence)
-                if plan['request_kind']=='unblock':
-                    self.store.finish_request(repo,identity,plan['request_id'],f'재개 불가: {evidence}')
-                else:
-                    with self.store.transaction() as db:
-                        self.store.notify(db,f'blocked:{repo}:{identity}:{generation}',repo,identity,
-                                          f'{identity} 사용자 조치 필요: {evidence}')
+                self.block(plan,evidence)
             elif outcome in ('CANDIDATE','CHECKPOINT'):
                 updated=self.store.apply(repo,identity,generation,input_fingerprint,'WORKING',
                                          'VERIFYING' if outcome=='CANDIDATE' else 'WORKING',candidate_sha=sha)
@@ -481,32 +492,36 @@ class Coordinator:
                 if plan['request_kind']=='unblock':
                     self.store.finish_request(repo,identity,plan['request_id'],'차단 재평가 후 재개가 확인됐습니다.')
             else:
-                self.retry(repo,identity,f'{outcome}: {evidence}')
-        elif kind=='verify':
+                reason=bounded_diagnostic(f'{outcome}: {evidence}')
+                if outcome in ('NO_PROGRESS','INVALID_OUTPUT') and plan['last_error']==reason:
+                    return self.block(plan,reason)
+                self.retry(repo,identity,reason)
+            return
+        if kind=='verify':
             passed,evidence = result
-            self.store.apply(repo,identity,generation,input_fingerprint,'VERIFYING','REVIEWING' if passed else 'WORKING',
-                             stage='verify',success=passed,evidence=evidence)
+            stage,completed='verify',self.completed_verifies
+        else:
+            if result.kind=='CONFIGURATION':
+                return self.block(plan,result.message)
+            if result.kind!='SUCCESS':
+                reason=bounded_diagnostic(f'{result.kind}: {result.message}')
+                if result.kind=='INVALID_OUTPUT' and plan['last_error']==reason:
+                    return self.block(plan,reason)
+                return self.retry(repo,identity,reason)
+            evidence=result.decision['evidence']
+            if result.decision['result']=='USER_DECISION':
+                return self.block(plan,evidence)
+            passed=result.decision['result']=='PASS'
+            stage,completed='review',self.completed_reviews
+        if not passed and self.store.rows(
+                'SELECT 1 FROM validation_receipts WHERE repo=? AND plan_id=? AND stage=? '
+                'AND input_fingerprint=? AND success=0 AND evidence=?',(repo,identity,stage,input_fingerprint,evidence)):
+            return self.block(plan,f'동일 후보와 입력에서 {stage} 실패 반복: {evidence}')
+        if self.store.apply(repo,identity,generation,input_fingerprint,plan['status'],'REVIEWING' if passed else 'WORKING',
+                            stage=stage,success=passed,evidence=evidence):
             if passed:
-                self.completed_verifies.add((repo,identity,input_fingerprint))
+                completed.add((repo,identity,input_fingerprint))
             else:
-                self.retry(repo,identity,evidence)
-        elif kind=='reviewer':
-            passed = result.kind=='SUCCESS' and result.decision['result']=='PASS'
-            evidence = result.decision['evidence'] if result.decision else result.message
-            blocked = result.kind=='CONFIGURATION' or result.kind=='SUCCESS' and result.decision['result']=='USER_DECISION'
-            self.store.apply(repo,identity,generation,input_fingerprint,'REVIEWING',
-                             'BLOCKED' if blocked else 'REVIEWING' if passed else 'WORKING',
-                             stage='review',success=passed,evidence=evidence,reason=evidence if blocked else None)
-            if passed:
-                self.completed_reviews.add((repo,identity,input_fingerprint))
-            elif blocked:
-                if plan['request_kind']=='manual_complete':
-                    self.store.finish_request(repo,identity,plan['request_id'],'수동 제출에 사용자 조치가 필요합니다: '+evidence)
-                else:
-                    with self.store.transaction() as db:
-                        self.store.notify(db,f'blocked:{repo}:{identity}:{generation}',repo,identity,
-                                          f'{identity} 사용자 조치 필요: {evidence}')
-            elif not blocked:
                 self.retry(repo,identity,evidence)
 
     def run(self,selected=None):
@@ -568,7 +583,8 @@ class Coordinator:
                     if not can_dispatch or repo not in self.catalogs or self.store.paused(repo):
                         continue
                     snapshot = self.catalogs[repo]
-                    if (busy_ai<self.settings.max_ai and repo not in external_planners
+                    ai_available = busy_ai<self.settings.max_ai and not self.store.provider_waiting(project['provider'])
+                    if (ai_available and repo not in external_planners
                             and not any(job[0]=='planner' and job[1]==repo for job in futures.values())):
                         for identity,reason in planning_targets(self.store,repo,snapshot):
                             key = (repo,identity,snapshot.requirements[identity]['document'].oid,reason)
@@ -622,7 +638,7 @@ class Coordinator:
                                         dispatched=True
                                         continue
                                 project_worker = repo in external_workers or any(job[0]=='worker' and job[1]==repo for job in futures.values())
-                                if busy_ai>=self.settings.max_ai or project_worker:
+                                if not ai_available or busy_ai>=self.settings.max_ai or project_worker:
                                     continue
                                 value = hashlib.sha256(packed([snapshot.revision,plan['source_oid'],plan['sources']]).encode()).hexdigest()
                                 generation = self.store.claim(repo,identity,status,'WORKING',value)
@@ -640,8 +656,13 @@ class Coordinator:
                                         db.execute("UPDATE exec_plans SET status='VERIFYING' WHERE repo=? AND plan_id=?",(repo,identity))
                                         db.execute('UPDATE exec_plan_runs SET candidate_sha=? WHERE repo=? AND plan_id=?',(actual,repo,identity))
                                     plan['candidate_sha']=actual
+                                    plan['status']='VERIFYING'
                                     status='VERIFYING'
-                                specification,value = self.candidate(repo,plan)
+                                try:
+                                    specification,value = self.candidate(repo,plan)
+                                except ValueError as error:
+                                    self.block(plan,bounded_diagnostic(f'검증 설정 확인 필요: {error}'))
+                                    continue
                                 receipts = {row['stage']:row for row in self.store.rows('SELECT * FROM validation_receipts WHERE repo=? AND plan_id=?',(repo,identity))}
                                 if status=='REVIEWING':
                                     evidence = receipts.get('verify')
@@ -666,7 +687,7 @@ class Coordinator:
                                         self.publish(repo,plan,value)
                                         dispatched=True
                                         continue
-                                    if busy_ai>=self.settings.max_ai:
+                                    if not ai_available or busy_ai>=self.settings.max_ai:
                                         continue
                                     generation = self.store.claim(repo,identity,status,status,value)
                                     if generation is None:

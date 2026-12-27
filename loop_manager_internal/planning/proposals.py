@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from loop_manager_internal.catalog.observer import Document,catalog,related_plans
+from loop_manager_internal.agents.context import documents
 from loop_manager_internal.git.repository import GitError,MergeConflict
 from loop_manager_internal.storage.state import packed,TERMINAL
 
@@ -259,6 +260,9 @@ def proposal(store,repository,github,agent,snapshot,identity,reason):
     all_ids.update(before.plans)
     tombstones={row['plan_id'] for row in store.rows('SELECT plan_id FROM exec_plan_tombstones WHERE repo=?',(repo,))}
     next_id = max((int(value[2:]) for value in all_ids),default=0)+1
+    linked={row['plan_id'] for row in related_plans(requirement,store.rows('SELECT * FROM exec_plans WHERE repo=?',(repo,)))}
+    receipts=[row for row in store.rows('SELECT plan_id,stage,evidence FROM validation_receipts WHERE repo=? AND success=1',(repo,))
+              if row['plan_id'] in linked]
     prompt = (f'주 Requirement: {identity}\n평가 사유: {reason}\n최신 base: {snapshot.revision}\n'
               f'다음 사용 가능 G-ID: G-{next_id:03d}\n'
               f'확정 구현·테스트는 git show {snapshot.revision}:<path>로 최신 base에서 확인하세요. '
@@ -272,12 +276,9 @@ def proposal(store,repository,github,agent,snapshot,identity,reason):
               'SATISFIED는 최신 R 전체 AC와 실제 구현·테스트로 남은 목표가 없음을 확인한 경우만 사용합니다.\n'
               '다른 R의 충돌/공유 목표에 영향이 확인됐다면 affected_requirements에 해당 R-ID를 반환하세요. '
               '새 제안 없이 기존 확정 G로 진행할 목표는 reuses에 G-ID를 반환하세요.\n'
-              f'최신 주 R 전문:\n{source.text}\n모든 활성 Requirement:\n'+
-              '\n\n'.join(item['document'].text for _,item in sorted(snapshot.requirements.items()))+
-              '\n\n최신 제품·설계:\n'+'\n\n'.join(item.text for item in snapshot.specifications.values())+
-              '\n\n완료 G의 보존된 검증 근거:\n'+packed(store.rows('SELECT plan_id,stage,evidence FROM validation_receipts WHERE repo=?',(repo,)))+
+              '\n\n관련 G의 보존된 검증 근거:\n'+packed(receipts)+
               '\n\n이전 대기/교정 근거:\n'+str(store.rows('SELECT last_error FROM projects WHERE repo=?',(repo,))[0]['last_error'] or '없음'))
-    result = agent.call(repository.project,identity,'planner',path,prompt)
+    result = agent.call(repository.project,identity,'planner',path,prompt,documents=documents(snapshot,worktree=path))
     if result.kind!='SUCCESS':
         raise GitError(f'Planner {result.kind}: {result.message}')
     changed = repository.git('diff','--name-only','-z',initial_head,cwd=path).split('\0')
@@ -290,7 +291,6 @@ def proposal(store,repository,github,agent,snapshot,identity,reason):
     candidate = workspace_catalog(path,snapshot.revision)
     if candidate.errors:
         raise ValueError(f'Planner 문서 오류: {candidate.errors}')
-    linked={row['plan_id'] for row in related_plans(requirement,store.rows('SELECT * FROM exec_plans WHERE repo=?',(repo,)))}
     linked.update(json.loads(opened['plan_ids']) if opened else [])
     associated = [item for item in candidate.plans.values() if source.path in item['sources'] or item['id'] in linked]
     proposed=[item for item in associated if item['id'] not in snapshot.plans

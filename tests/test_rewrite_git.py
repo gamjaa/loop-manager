@@ -1,12 +1,13 @@
 """외부 API는 mock으로, 실제 Git은 보존 효과를 확인하는 대표 경로만 쓴다."""
 from pathlib import Path
+import py_compile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 from loop_manager_internal.git.repository import (GitHub, GitError, MergeConflict, Repository, RemoteDeleted,
                                                   command, github_repository, managed_body)
-from loop_manager_internal.runtime.revision_runtime import prepare as prepare_runtime
+from loop_manager_internal.runtime.revision_runtime import prepare as prepare_runtime,prune
 from loop_manager_internal.catalog.observer import synchronize
 from tests.support.rewrite_fixtures import requirement,plan
 from loop_manager_internal.storage.state import Store
@@ -89,7 +90,7 @@ class GitPreservationTests(unittest.TestCase):
             command(['git','init','--initial-branch=main',str(source)])
             for key,value in (('user.name','Test'),('user.email','test@example.com')):
                 command(['git','config',key,value],cwd=source)
-            (source/'.gitignore').write_text('cache/\n',encoding='utf-8')
+            (source/'.gitignore').write_text('cache/\n__pycache__/\n',encoding='utf-8')
             (source/'base.txt').write_bytes(b'base\r\n')
             (source/'loop_manager.py').write_text('REWRITE_RUNTIME_VERSION = 1\n',encoding='utf-8')
             for document in (requirement(),plan()):
@@ -185,3 +186,41 @@ class GitPreservationTests(unittest.TestCase):
             observed=repository.snapshot(repository.refresh())
             synchronize(store,'owner/repo',observed)
             self.assertEqual(store.plan('owner/repo','G-001')['status'],'CANCELLED')
+
+            # Squash Merge 후 원격 작업 브랜치가 사라진 경우에도 새 로컬 변경은 보존한다.
+            clean=repository.prepare('loop-manager/G-002')
+            item={'branch':'loop-manager/G-002','worktree':str(clean)}
+            (clean/'source.txt').write_text('new',encoding='utf-8')
+            head=repository.commit(clean,item['branch'],'후보')
+            cache=clean/'cache'/'build.bin'
+            with repository.track_generated(item):
+                cache.parent.mkdir()
+                cache.write_bytes(b'build')
+            self.assertFalse(repository.cleanup(clean,item['branch'],merged_head='other'))
+            self.assertTrue(repository.generated_only(clean,item['branch']))
+            cache.write_bytes(b'user change')
+            self.assertFalse(repository.cleanup(clean,item['branch'],merged_head=head))
+            self.assertEqual(cache.read_bytes(),b'user change')
+            cache.unlink()
+            with repository.track_generated(item):
+                cache.write_bytes(b'new build')
+            self.assertTrue(repository.cleanup(clean,item['branch'],merged_head=head))
+            self.assertFalse(clean.exists())
+
+            (state/f'runtime-{runtime.name}.lock').touch()
+            marker=state/f'using-{runtime.name}-manual'
+            marker.touch()
+            prune(repository,state,'new')
+            self.assertTrue(runtime.is_dir())
+            marker.unlink()
+            prune(repository,state,runtime.name)
+            self.assertTrue(runtime.is_dir())
+            py_compile.compile(str(runtime/'loop_manager.py'),doraise=True)
+            (runtime/'cache').mkdir()
+            private=runtime/'cache'/'private.txt'
+            private.write_text('private',encoding='utf-8')
+            prune(repository,state,'new')
+            self.assertTrue(private.exists())
+            private.unlink()
+            prune(repository,state,'new')
+            self.assertFalse(runtime.exists())

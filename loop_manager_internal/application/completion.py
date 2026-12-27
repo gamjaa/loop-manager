@@ -119,12 +119,13 @@ def sessions(store,state_dir,repo,scope):
                 shutil.rmtree(directory)
     with store.transaction() as db:
         db.execute('DELETE FROM agent_calls WHERE repo=? AND scope=?',(repo,scope))
+        db.execute("DELETE FROM external_jobs WHERE repo=? AND kind='context' AND target=?",(repo,scope))
 
 
 def complete(store,repository,github,snapshot):
     repo = repository.repo
     failures = []
-    for plan in store.rows("SELECT p.*,r.worktree FROM exec_plans p JOIN exec_plan_runs r USING(repo,plan_id) "
+    for plan in store.rows("SELECT p.*,r.worktree,r.candidate_sha FROM exec_plans p JOIN exec_plan_runs r USING(repo,plan_id) "
                             "WHERE repo=? AND status IN ('MERGED','CANCELLED')",(repo,)):
         identity = plan['plan_id']
         try:
@@ -146,17 +147,29 @@ def complete(store,repository,github,snapshot):
                 continue
             final_usage(store,github,repo,identity,'implementation')
             key=hashlib.sha256((repo+'\0'+identity).encode()).hexdigest()[:24]
-            with process_lock(repository.state_dir,name=f'manual-{key}.lock'):
-                if plan['worktree'] and Path(plan['worktree']).exists():
-                    if not repository.cleanup(plan['worktree'],plan['branch']):
-                        continue
-            sessions(store,repository.state_dir,repo,identity)
+            cleaned=False
+            try:
+                with process_lock(repository.state_dir,name=f'manual-{key}.lock'):
+                    cleaned=not plan['worktree'] or not Path(plan['worktree']).exists()
+                    if not cleaned:
+                        merged=plan['status']=='MERGED' and any(
+                            row['state']=='MERGED' and row['branch']==plan['branch'] and row['head_sha']==plan['candidate_sha']
+                            and identity in json.loads(row['plan_ids']) for row in managed)
+                        cleaned=repository.cleanup(plan['worktree'],plan['branch'],
+                                                   merged_head=plan['candidate_sha'] if merged else None)
+            except (OSError,RuntimeError,ValueError) as error:
+                failures.append(f'{identity} 작업 공간 정리: {error}')
+            try:
+                sessions(store,repository.state_dir,repo,identity)
+            except (OSError,RuntimeError,ValueError) as error:
+                failures.append(f'{identity} 세션 정리: {error}')
             with store.transaction() as db:
-                db.execute('UPDATE exec_plan_runs SET worktree=NULL,candidate_sha=NULL,last_error=NULL,retry_after=NULL,'
+                db.execute('UPDATE exec_plan_runs SET worktree=?,candidate_sha=?,last_error=NULL,retry_after=NULL,'
                            'worker_result=NULL,input_fingerprint=NULL,manual_mode=NULL WHERE repo=? AND plan_id=?',
-                           (repo,identity))
-                db.execute("DELETE FROM external_jobs WHERE repo=? AND (target=? OR target=?) AND kind!='archive'",
-                           (repo,identity,plan['branch']))
+                           (None if cleaned else plan['worktree'],None if cleaned else plan['candidate_sha'],repo,identity))
+                if cleaned:
+                    db.execute("DELETE FROM external_jobs WHERE repo=? AND (target=? OR target=?) AND kind!='archive'",
+                               (repo,identity,plan['branch']))
                 requirements=[dict(row) for row in db.execute('SELECT * FROM requirement_states WHERE repo=?',(repo,))
                               if row['requirement_id'] in snapshot.requirements and row['judgment'] not in ('SATISFIED','WITHDRAWN')]
                 if not any(related_plans(row,[plan]) for row in requirements):

@@ -254,6 +254,10 @@ class Store:
     def paused(self, repo):
         return bool(self.rows("SELECT 1 FROM pause_scopes WHERE repo IN ('*',?) AND paused=1", (repo,)))
 
+    def provider_waiting(self,provider):
+        return bool(self.rows("SELECT 1 FROM external_jobs WHERE job_key=? AND CAST(expected_input AS REAL)>?",
+                              ('quota:'+provider,time.time())))
+
     @staticmethod
     def cancel_notifications(db,repo,scope):
         db.execute("UPDATE notification_outbox SET state='CANCELLED',payload=NULL WHERE repo=? AND scope=? "

@@ -1,11 +1,14 @@
 """원격 실행 코드의 실제 변화만 감지하고 안전한 반환 뒤 runtime을 인계한다."""
 import hashlib
+import importlib.util
 import json
 from pathlib import Path,PurePosixPath
 import re
+import sys
 import tempfile
 
-from loop_manager_internal.git.repository import command,GitError
+from loop_manager_internal.git.repository import command,GitError,remove_checkout
+from loop_manager_internal.runtime.process_lock import process_lock
 
 
 HANDOFF_EXIT=75
@@ -57,6 +60,49 @@ def prepare(repository,state_dir,revision):
     for file in [entry,*(path/'loop_manager_internal').rglob('*.py')]:
         compile(file.read_bytes(),str(file),'exec')
     return path
+
+
+def _only_bytecode(repository,path):
+    # -B 적용 이전 runtime의 Python 캐시만 원본과 대조해 허용한다.
+    ignored=repository.git('ls-files','--others','--ignored','--exclude-standard','-z',cwd=path)
+    for name in filter(None,ignored.split('\0')):
+        cache=path/name
+        if cache.parent.name!='__pycache__' or cache.resolve()!=cache:
+            return False
+        source=Path(importlib.util.source_from_cache(str(cache)))
+        if not source.is_file() or cache!=Path(importlib.util.cache_from_source(str(source))):
+            return False
+        with cache.open('rb') as stream:
+            if stream.read(4)!=importlib.util.MAGIC_NUMBER:
+                return False
+    return True
+
+
+def prune(repository,state_dir,current):
+    root=Path(state_dir).resolve()/'runtimes'
+    if not root.is_dir() or root.resolve()!=root:
+        return
+    for path in root.iterdir():
+        revision=path.name
+        if revision==current or not re.fullmatch('[0-9a-f]{40,64}',revision):
+            continue
+        lock=f'runtime-{revision}.lock'
+        if not (root.parent/lock).is_file():
+            continue
+        try:
+            with process_lock(root.parent,name=lock):
+                if (path.resolve()!=path or not (path/'.git').is_dir() or (path/'.git').resolve()!=path/'.git'
+                        or any(root.parent.glob(f'using-{revision}-*'))):
+                    continue
+                if (repository.git('remote','get-url','origin',cwd=path)!=repository.remote
+                        or repository.head(path)!=revision or repository.git('branch','--show-current',cwd=path)
+                        or repository.dirty(path) or not _only_bytecode(repository,path)
+                        or repository.git('rev-list','-1','--all','--not','--remotes',cwd=path)
+                        or any((path/'.git'/name).exists() for name in ('worktrees','index.lock','MERGE_HEAD','rebase-merge','rebase-apply'))):
+                    continue
+                remove_checkout(path)
+        except (OSError,RuntimeError,ValueError) as error:
+            print(f'이전 runtime 정리 보류 {revision}: {error}',file=sys.stderr)
 
 
 class Refresh:

@@ -1,6 +1,18 @@
 # Loop Manager 개발 지침
 
-문서 작성·검토 기준은 [Specification Skill](.agents/skills/specification-docs/SKILL.md)을 따른다.
+## 자체 개발
+
+Loop Manager 자체는 일반 Git 작업으로 직접 개발한다. 이 저장소의 변경을 Loop Manager에
+배정하지 않으며, 자동 실행을 위한 Requirement·ExecPlan이나 계획 PR을 만들지 않는다.
+
+문서 작성·검토에는 [Specification Skill](.agents/skills/specification-docs/SKILL.md)의
+품질 기준을 적용하되 이 저장소에서는 다음 기준을 우선한다.
+
+- 구현한 동작과 설계의 변화는 관련 PRODUCT·ARCHITECTURE·운영 문서에 함께 반영한다.
+- 미구현 아이디어는 필요한 경우 [후속 아이디어](docs/FUTURE_IDEAS.md)에 남긴다.
+  상세 제안은 자동 탐색 경로인 `docs/requirements/`와 `docs/plans/` 밖에 둔다.
+- 이 방침은 이 저장소의 개발에만 적용한다. 등록 프로젝트의 일반 절차와 배포용 스킬·템플릿에
+  자체 개발 예외를 추가하지 않는다.
 
 ## 용어
 

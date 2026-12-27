@@ -240,6 +240,12 @@ Requirement·ExecPlan의 실제 철회는 ID와 변경 근거를 확인한 경�
 
 DB 없는 새 환경에서는 Repository·base·활성/보관 문서·`loop-manager/G-xxx` 브랜치·기존 PR 이력으로 안전하게 복구한다. 원격 자료가 있으면 새 격리 공간에서 구현을 이어가고, 근거 없는 Verify·Review 성공과 과거 세션·토큰 사용량은 합성하지 않는다. 원격에 게시되지 않은 로컬 전용 변경은 복원 대상이 아니다. 환경 이전은 이전 Writer가 종료된 순차 인수를 기본으로 한다.
 
+### 완료 데이터 정리
+
+세션·호출 기록 정리와 작업 공간 정리는 서로 독립적으로 재시도한다. 작업 공간 삭제에는 원격에 보존된 커밋 또는 해당 G의 실제 Merge된 PR head와 로컬 후보·HEAD의 일치가 필요하다. 후자는 Squash Merge 후 브랜치가 삭제된 경우에도 적용한다. 미게시 파일·별도 로컬 커밋·진행 중인 Git 작업은 보존한다.
+
+자동 Worker와 Verify 전후에 격리 공간의 ignored 파일을 확인한다. 실행 전 비어 있거나 직전 생성 기록과 일치할 때만 빌드·캐시 경로의 파일 목록과 파일 식별자·크기·시각을 지문화한다. `external_jobs`의 `generated` 기록은 작업 경로와 브랜치에 결합한다. 수동 작업, 출처 불명 파일, 변경된 지문은 자동 삭제 근거로 쓰지 않는다.
+
 ## 11. 자체 runtime 선택과 갱신
 
 Bootstrap은 자신의 등록 원격 base에서 **검증된 실행 revision**을 선택한다. 사용자 기본 checkout이나 G의 Worktree는 실행 코드 원본이 아니다. 선택 runtime의 경로·Repository·SHA가 실제로 일치하는지만 확인하며, 다른 Worktree 변화나 과거 scope snapshot을 차단 조건으로 삼지 않는다.
@@ -248,7 +254,21 @@ Bootstrap은 자신의 등록 원격 base에서 **검증된 실행 revision**을
 
 갱신 필요가 확정되면 새 Agent·Verify·게시 단계의 배정을 멈추고 진행 중 호출의 안전한 반환·Checkpoint·상태 저장 뒤 최신 runtime으로 인계한다. 진행 중 호출을 강제 종료하지 않으며 G의 PR Merge도 기다리지 않는다. 자기 runtime 갱신은 새 기능 자동 개발·PR Merge와 별개의 동작이다.
 
+Bootstrap은 runtime 준비 잠금 안에서 호출별 사용 표식을 만들고 자식 실행이 끝나면 제거한다. 정상 run 종료 후에는 현재 revision과 사용 표식이 있는 revision을 제외하고, 준비 잠금 아래 원격·HEAD·로컬 변경·미게시 이력을 확인해 이전 복사본을 정리한다. 실행 시 Python bytecode 생성을 끄고 이전 복사본의 일반적인 Python 캐시만 허용한다.
+
 ## 12. 모델 사용량과 PR 본문
+
+### 세션 입력과 재시도
+
+Planner·Worker·Reviewer에게는 작업 공간의 `docs/PRODUCT.md`와 `docs/ARCHITECTURE.md`가 최신 base 원문과 일치할 때 파일별 제목과 줄 범위만 전달한다. 각 범위는 다음 제목 직전까지다. Agent는 관련 절과 공통 조건을 원문에서 읽는다. 파일이 없거나 원문 일치를 확인할 수 없으면 해당 문서만 base 전문으로 대체한다. 목차에 Git Blob OID를 포함해 제목과 줄 수가 같아도 본문이 바뀌면 새 목차를 전달한다.
+
+동일 프로젝트·작업·역할·Provider·모델·지침의 세션을 재개할 때 직전 성공 호출 ID에 연결된 `external_jobs`의 `context` 기록을 사용한다. 문서별 지문으로 변경된 목차·요약·원문과 제거된 경로만 전달한다. 세션이나 근거를 잃으면 초기 입력을 다시 구성한다. Worker·Reviewer는 G의 출처 밖에 있는 R도 최신 전문을 작업 공간에서 확인할 수 있고 Summary가 있을 때만 요약하며, 관련성이 불확실하면 전문을 확인한다.
+
+Reviewer는 검증 근거와 현재 변경 파일 목록을 항상 받는다. base와 문서가 동일하고 이전 검토 후보를 확인할 수 있으면 그 후보 이후의 diff를 우선 전달한다. 입력 변경, 이전 diff 잘림 또는 후보 조회 실패 시 현재 후보 전체를 기준으로 다시 검토한다.
+
+사용 한도 오류는 Provider별 대기 만료 시각을 `external_jobs`의 `quota`에 기록한다. Review 호출 오류는 실패 판정으로 저장하지 않는다. Verify·Review는 같은 단계의 직전 실패와 입력 지문·근거가 모두 같을 때 반복 실패로 판단한다. 차단 해제 시 실패 근거를 초기화한다.
+
+### 사용량 집계
 
 Provider가 제공하는 실제 토큰 사용량을 **Planner·Worker·Reviewer × Provider·모델**별로 집계한다. `agent_calls.invocation_id`가 중복 집계를 막는다. 실패·재시도 호출에도 실제 사용량이 보고됐다면 포함하며, 수집 실패나 누락된 값은 0이 아닌 확인 불가로 표시한다.
 
