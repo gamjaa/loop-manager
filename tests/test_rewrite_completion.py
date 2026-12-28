@@ -147,6 +147,7 @@ class RuntimeRevisionTests(unittest.TestCase):
         self.assertEqual(refresh.boundary(),'third')
         self.assertFalse(execution_input('docs/requirements/[R-001] 목표.md'))
         self.assertTrue(execution_input('docs/AGENTS.worker.md'))
+        self.assertTrue(execution_input('.agents/skills/product-design/references/quality.md'))
 
     def test_handoff_receipt_is_bound_to_parent_and_consumed(self):
         with tempfile.TemporaryDirectory() as directory:

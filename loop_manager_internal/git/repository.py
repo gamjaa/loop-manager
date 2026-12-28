@@ -14,9 +14,12 @@ import stat
 import subprocess
 import tempfile
 
-from loop_manager_internal.catalog.observer import Document, catalog
+from loop_manager_internal.catalog.observer import TOP_LEVEL_DESIGNS, Document, catalog
 from loop_manager_internal.catalog.frontmatter import requirement_identity
 from loop_manager_internal.runtime.process_lock import process_lock
+
+
+DESIGN_PATHS = (*TOP_LEVEL_DESIGNS,':(glob)docs/design/*.md')
 
 
 class GitError(RuntimeError):
@@ -112,14 +115,22 @@ class Repository:
         cached=self._catalog
         if cached is not None and cached.revision==revision:
             return replace(cached,errors=cached.errors.copy())
-        raw = self.git('ls-tree','-rz','--full-tree',revision,'--','docs/requirements','docs/plans','docs/PRODUCT.md','docs/ARCHITECTURE.md')
+        raw = self.git('ls-tree','-rz','--full-tree',revision,'--','docs/requirements','docs/plans',*TOP_LEVEL_DESIGNS,'docs/design')
         entries=[]
         for record in raw.split('\0'):
             if not record:
                 continue
             header,path = record.split('\t',1)
             mode,kind,oid = header.split()
-            if kind == 'blob' and mode in ('100644','100755') and path.endswith('.md'):
+            if path=='docs/design':
+                raise GitError('docs/design 경로가 일반 디렉터리가 아닙니다.')
+            regular_blob = kind=='blob' and mode in ('100644','100755')
+            if path.startswith('docs/design/'):
+                if not re.fullmatch(r'docs/design/[^/]+\.md',path):
+                    continue
+                if not regular_blob or any(c in path for c in '\r\n'):
+                    raise GitError(f'상세 설계 문서를 확인할 수 없습니다: {path}')
+            if regular_blob and path.endswith('.md'):
                 entries.append((path,oid))
         documents=[]
         if entries:
@@ -291,6 +302,9 @@ class Repository:
         if self.dirty(path):
             raise GitError('미커밋 작업을 게시 성공으로 처리할 수 없습니다.')
         candidate = self.head(path)
+        if branch!=self.base and self.git('diff','--name-only',f'origin/{self.base}...{candidate}',
+                                          '--',*DESIGN_PATHS,cwd=path):
+            raise GitError('확정 설계 문서 변경을 발견했습니다. 작업물을 보존하고 게시를 중단합니다.')
         key = f'push:{self.repo}:{branch}:{candidate}'
         with self.store.transaction() as db:
             db.execute('INSERT INTO external_jobs(job_key,repo,kind,target,expected_input) VALUES(?,?,?,?,?) '

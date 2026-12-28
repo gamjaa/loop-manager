@@ -3,18 +3,15 @@
 
 from __future__ import annotations
 
+import runpy
 import sys
 from pathlib import Path
-from types import ModuleType
 
-_DOCUMENTS = Path(__file__).with_name("requirement_documents.py")
-_DOCUMENT_MODULE = ModuleType("_specification_requirement_documents")
-_DOCUMENT_MODULE.__file__ = str(_DOCUMENTS)
-exec(compile(_DOCUMENTS.read_bytes(), str(_DOCUMENTS), "exec"), _DOCUMENT_MODULE.__dict__)
-RequirementIdError = _DOCUMENT_MODULE.RequirementIdError
-requirement_identity = _DOCUMENT_MODULE.requirement_identity
-parse_frontmatter = _DOCUMENT_MODULE.parse_frontmatter
-_markdown_files = _DOCUMENT_MODULE.markdown_files
+_documents = runpy.run_path(str(Path(__file__).with_name("requirement_documents.py")))
+RequirementIdError = _documents["RequirementIdError"]
+requirement_identity = _documents["requirement_identity"]
+parse_frontmatter = _documents["parse_frontmatter"]
+_markdown_files = _documents["markdown_files"]
 
 
 def next_requirement_id(root: Path) -> str:
@@ -42,7 +39,7 @@ def next_requirement_id(root: Path) -> str:
 
 def main() -> int:
     if len(sys.argv) != 1:
-        print("사용법: python .agents/skills/specification-docs/scripts/next_requirement_id.py", file=sys.stderr)
+        print(f'사용법: python "{__file__}"', file=sys.stderr)
         return 2
     try:
         next_id = next_requirement_id(Path.cwd())

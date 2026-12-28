@@ -1,9 +1,9 @@
 ---
-name: specification-docs
-description: Turn user intent and agreed design decisions into PRODUCT.md, ARCHITECTURE.md, requirements/*.md, or FUTURE_IDEAS.md. Use to write or review specifications for clarity, consistency, scope, and testable outcomes. Independent evaluation of design alternatives alone is outside this skill.
+name: product-design
+description: Turn user intent and agreed design decisions into PRODUCT.md, ARCHITECTURE.md, feature policies and technical designs in docs/design/*.md, requirements/*.md, or FUTURE_IDEAS.md. Use to write or review specifications for clarity, consistency, scope, and testable outcomes. Independent evaluation of design alternatives alone is outside this skill.
 ---
 
-# Specification Docs
+# Product Design
 
 대화에 참여하지 않은 Planner와 Worker도 사용자가 원하는 결과와 지켜야 할 경계를 이해할 수 있게 명세를 작성·검토한다. 별도 작업 모드나 선행 설계 검토를 요구하지 않는다.
 
@@ -15,29 +15,21 @@ description: Turn user intent and agreed design decisions into PRODUCT.md, ARCHI
 
 ## Templates
 
-새 파일은 Skill 디렉터리를 기준으로 다음 템플릿을 읽는다. Requirement는 Summary·Context·Requirement·Acceptance Criteria를 유지하고, PRODUCT·ARCHITECTURE는 프로젝트에 필요한 절을 선택·통합·재구성할 수 있다.
-
-- `../../../docs/PRODUCT.template.md`
-- `../../../docs/ARCHITECTURE.template.md`
-- `../../../docs/REQUIREMENT.template.md`
-
-대상 프로젝트에 같은 템플릿이 있으면 대상 프로젝트의 파일을 우선한다. 기존 문서가 있으면 템플릿으로 덮어쓰지 않고 필요한 부분만 수정한다.
+새 파일은 대상 프로젝트의 `docs/<문서명>.template.md`를 우선하고, 없으면 이 스킬의 `templates/`에서 같은 이름의 템플릿을 읽는다. Requirement는 Summary·Context·Requirement·Acceptance Criteria를 유지하고, 상세 설계는 `DESIGN.template.md`를 사용한다. PRODUCT·ARCHITECTURE는 프로젝트에 필요한 절을 선택·통합·재구성할 수 있다. 기존 문서는 필요한 부분만 수정한다.
 
 ## Reserved Paths
 
-이 Skill이 사용하는 `.agents/skills/specification-docs/`와 `SKILL.md`, `docs/PRODUCT.md`,
-`docs/ARCHITECTURE.md`, `docs/FUTURE_IDEAS.md`, `docs/requirements/`와 그 아래 `archive/`,
-세 문서의 `docs/*.template.md` 경로는 예약 경로다. Skill·템플릿·문서를 다른 위치로 옮기거나
-이름을 바꾸어 조회 경로와 상대 참조를 깨뜨리지 않는다. 예약은 위치 고정이며 모든 파일의
-생성 의무가 아니다. 문서 내용은 이 Skill의 작성 범위에서 갱신하고 Requirement의 archive
-취급은 아래 Lifecycle을 따른다.
+`<skill-dir>`은 현재 읽은 `SKILL.md`가 있는 디렉터리의 절대 경로로 바꾼다. `scripts/`·`templates/`·`references/`는 이 디렉터리 기준이고, 명령의 작업 디렉터리와 `docs/` 경로의 기준은 대상 프로젝트 루트다.
+
+프로젝트의 `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/design/*.md`, `docs/FUTURE_IDEAS.md`, `docs/requirements/`와 그 아래 `archive/`, 네 종류의 `docs/*.template.md`는 예약 경로다. 경로와 이름을 유지하되 모든 파일을 만들 필요는 없다. 문서 내용은 이 스킬의 작성 범위에서 갱신하고 Requirement의 archive 취급은 아래 Lifecycle을 따른다.
 
 ## Document Boundaries
 
 | 문서 | 중심 질문 | 작성 방향 |
 |---|---|---|
-| PRODUCT | 제품이 무엇을 보장하는가? | 현재 보장해야 하는 동작·정책·제품 경계·상태·예외·불변식·완료 조건. 구현 세부와 작업 이력은 넣지 않는다. |
-| ARCHITECTURE | 그 보장을 어떤 구조로 지키는가? | 현재 채택한 구조·기술 선택의 이유·책임 경계·정보 원본·데이터 형식·호환·외부 연동 계약·상태 전이·보존·격리·검증·복구. 제품 정책과 설치 안내는 반복하지 않는다. |
+| PRODUCT | 제품이 무엇을 보장하는가? | 제품 전체의 목표·주요 기능·공통 정책·불변 조건. 구현 세부와 작업 이력은 넣지 않는다. |
+| ARCHITECTURE | 그 보장을 어떤 구조로 지키는가? | 시스템 전체 구조·기술 선택의 이유·책임 경계·공통 계약. 제품 정책과 설치 안내는 반복하지 않는다. |
+| design/*.md | 이 기능은 어떻게 동작하고 구현되는가? | 기능·도메인별로 확정된 상세 제품 정책과 기술 설계를 한 문서에 둔다. |
 | Requirement | 이 기준에서 무엇을 왜 바꾸며 어떻게 확인하는가? | 한 변경의 목적·원하는 동작·검증 가능한 Acceptance Criteria. 불필요한 내부 설계·구현 계획·실행 상태는 넣지 않는다. |
 | ExecPlan | 그 변경을 어떻게 구현하고 검증하는가? | 후속 실행 도구가 상위 명세를 구현·검증할 작업이며 이 Skill의 작성 대상이 아니다. |
 | FUTURE_IDEAS | 지금 구현하지 않을 아이디어는 무엇인가? | 범위 밖 아이디어만 간결히 보존한다. 상세 구현 계획으로 확장하거나 현재 계획의 근거로 승격하지 않는다. |
@@ -46,48 +38,20 @@ description: Turn user intent and agreed design decisions into PRODUCT.md, ARCHI
 
 | 상황 | 작성 대상과 반영 시점 |
 |---|---|
-| 사용자와 최초 제품·기술 기준을 정립하는 중 | PRODUCT·ARCHITECTURE에 최초 기준을 작성한다. |
+| 사용자와 최초 제품·기술 기준을 정립하는 중 | PRODUCT·ARCHITECTURE와 필요한 상세 설계에 최초 기준을 작성한다. |
 | 코드는 아직 없음 | 사용자가 설계를 계속 다듬으려는지, 변경 목표를 별도 Requirement로 관리하려는지에 따라 작성 대상을 정한다. 설계 기준을 확정했다는 사실만으로 Requirement 작성을 강제하지 않는다. |
 | 기존 코드는 있지만 설계 문서가 없음 | 현행 동작·설계의 문서화와 새 변경 요구를 분리하고, 새 변경은 Requirement로 기록한다. |
-| 구현된 제품에 기능·정책 추가 또는 변경 | Requirement만 작성·갱신하고 PRODUCT·ARCHITECTURE는 읽기 전용으로 참고한다. 설계 문서 갱신은 실제 구현 변경을 반영하는 단계에서 수행한다. |
+| 구현된 제품에 기능·정책 추가 또는 변경 | Requirement만 작성·갱신하고 설계 문서 전체는 읽기 전용으로 참고한다. 설계 문서 갱신은 실제 구현 변경을 반영하는 단계에서 수행한다. |
 
-기존 구현의 명확한 기능·정책 변경은 Requirement로 작성한다. 위 기준으로도 설계 반영과 Requirement 작성 중 어느 쪽인지 불명확하고 활성·archive 어디에도 Requirement가 없을 때만 설계 문서 반영을 기본 선택지로 제시해 사용자에게 확인한다. 이때 PRODUCT·ARCHITECTURE는 제품·설계 기준을 정의·유지하고, Requirement는 원하는 변경·Acceptance Criteria를 기록해 ExecPlan의 근거가 된다는 차이를 요청에 맞춰 짧게 설명해 사용자가 기록 목적을 판단할 수 있게 한다. 이 기본값은 작성 대상 선택에만 적용하며 미결정 제품 정책의 승인으로 취급하지 않는다. 사용자가 이미 작성 대상을 명시한 경우에는 같은 확인을 반복하지 않는다.
+기존 구현의 명확한 기능·정책 변경은 Requirement로 작성한다. 위 기준으로도 설계 반영과 Requirement 작성 중 어느 쪽인지 불명확하고 활성·archive 어디에도 Requirement가 없을 때만 설계 문서 반영을 기본 선택지로 제시해 사용자에게 확인한다. 이때 PRODUCT·ARCHITECTURE와 상세 설계는 제품·설계 기준을 정의·유지하고, Requirement는 원하는 변경·Acceptance Criteria를 기록해 ExecPlan의 근거가 된다는 차이를 요청에 맞춰 짧게 설명해 사용자가 기록 목적을 판단할 수 있게 한다. 이 기본값은 작성 대상 선택에만 적용하며 미결정 제품 정책의 승인으로 취급하지 않는다. 사용자가 이미 작성 대상을 명시한 경우에는 같은 확인을 반복하지 않는다.
 
-Requirement로 기록할 변경은 관련 활성 Requirement를 먼저 찾아 갱신하며 별도 문서 작성 요청을 기다리지 않는다. 신규 작성 전 활성 Requirement 전체를 대상으로 제목·키워드뿐 아니라 변경 목적·제품 규칙·동작 시나리오·영향 범위를 비교한다. 여러 활성 Requirement가 관련되면 필요한 기존 Requirement를 함께 갱신한다. 관련 문서가 없거나 독립 목표를 결합하기 부적절할 때만 새 문서를 만든다. 조회 실패·내용 확인 불가는 관련 계획이 없다는 근거가 아니다. PRODUCT·ARCHITECTURE에 변경된 장기 규칙·설계·계약을 반영하는 일은 Requirement 작성 단계와 분리해 실제 구현 변경과 함께 수행한다. 구현 세부·실행 계획이나 상태를 Requirement에 넣지 않는다.
+Requirement로 기록할 변경은 관련 활성 Requirement를 먼저 찾아 갱신하며 별도 문서 작성 요청을 기다리지 않는다. 신규 작성 전 활성 Requirement 전체를 대상으로 제목·키워드뿐 아니라 변경 목적·제품 규칙·동작 시나리오·영향 범위를 비교한다. 여러 활성 Requirement가 관련되면 필요한 기존 Requirement를 함께 갱신한다. 관련 문서가 없거나 독립 목표를 결합하기 부적절할 때만 새 문서를 만든다. 조회 실패·내용 확인 불가는 관련 계획이 없다는 근거가 아니다. 해당 설계 문서에 변경된 장기 규칙·설계·계약을 반영하는 일은 Requirement 작성 단계와 분리해 실제 구현 변경과 함께 수행한다. 구현 세부·실행 계획이나 상태를 Requirement에 넣지 않는다.
 
 제품 정책과 설계는 사용자와 확정한 내용을 반영하고, 미결정 사항은 임의로 확정하지 않는다. 현재 기준은 사용자가 채택한 보장·설계이며 구현 오류를 정상 규칙으로 승격하지 않는다. 구현과 기준이 다르면 그 차이를 명시하고 미구현 목표를 현재 동작처럼 기록하지 않는다.
 
 ## Quality Guidance
 
-기존 문서·템플릿을 먼저 확인한다. 갱신은 설명 추가보다 관련 절의 재작성·통합을 우선한다. 새 요구사항과 기존 조건을 하나의 설명으로 구성하고 반복 정책·같은 의미의 문장·분산된 예외·대체된 설계·문서 목적 밖 구현 세부·작업 이력을 정리한다.
-
-첫 문단과 각 절은 해당 질문의 답부터 제시한다. 정책의 조건·예외·결과는 소유 문서 한 절에 모으고 다른 곳은 요약·링크로 연결한다. 순서가 의미를 바꾸는 흐름만 단계로, 조건별 허용·거부·보존 결과는 표나 짧은 항목으로 쓴다. 현재 구조와 미구현 목표를 구분한다.
-
-### 설계 문서
-
-PRODUCT·ARCHITECTURE를 참조할 때는 먼저 파일별 Markdown 제목과 줄 번호로 목차를 파악한다. 작업과 관련된 절, 상위 절의 공통 조건, 불변 조건·권한·예외와 연결된 계약을 골라 본문을 읽는다. 제목만으로 판단하기 어렵거나 참조가 모호하면 키워드 검색으로 범위를 넓힌다. 전체 검토 요청이나 문서 전반에 걸친 변경이면 필요한 범위 전체를 확인한다.
-
-Planner·Worker·Reviewer가 제목과 줄 범위만 보고 필요한 본문을 찾을 수 있게 작성한다. `#` 문서 제목 아래에 `##`·`###` 등으로 주제와 적용 범위가 드러나는 절을 둔다. 긴 절은 독립적으로 찾아볼 규칙이나 책임 단위로 나눈다. 각 절에서 적용 조건과 결과를 이해할 수 있게 하고, 공통 규칙은 원본 절로 연결한다. 목차는 제목에서 생성되므로 별도 목록이나 줄 번호를 본문에 복사하지 않는다.
-
-초기 설계에는 후속 개발에서 반복해 판단할 기준을 충분히 남긴다. PRODUCT는 핵심 사용 흐름과 실패 시 결과, 사용자와 자동화의 권한 경계, 보호할 데이터와 불변 조건을 설명한다. ARCHITECTURE는 그 보장을 지키는 책임 분리, 정보 원본, 검증·복구 방식과 주요 기술 선택의 이유를 설명한다. 아직 채택하지 않은 가정이나 미래 기능을 현재 기준에 섞지 않는다.
-
-ARCHITECTURE에는 현재 형상과의 호환에 필요한 데이터 형식·필수 필드·타입·허용 값·식별자·경로 규칙·버전 호환·오류 처리 결과를 해당 계약에 기록한다. 내부 구현 상세라는 이유로 필수 계약을 생략하지 않으며 함수·클래스·DB 컬럼 전체를 기계적으로 나열하지 않는다. 별도 상세 명세를 참조할 때도 핵심 의미와 정확한 절·위치 참조를 남긴다.
-
-### Requirement
-
-기존 기준에서 달라지는 결과에 집중한다. 단순 변경은 핵심 조건과 관찰 가능한 결과만으로 짧게 쓴다. 기존 원칙으로 처리할 수 있는 기술적 예외는 일일이 열거하지 않는다. 핵심 정책을 바꾸거나 새 시스템 경계를 도입하면 영향받는 범위에 한해 초기 설계만큼 깊게 다룬다. 특히 기존 데이터·호환성·실패 시 동작에서 달라지는 부분과 유지할 계약을 구분한다.
-
-Requirement를 새로 작성하거나 본문을 변경할 때는 제목 다음에 `## Summary`를 짧은 한 문단으로 작성·갱신한다. 변경 목적·원하는 변화와 영향을 받는 기능·데이터·권한 등 관련성 판단에 필요한 범위·핵심 조건·예외를 요약하며 본문에 없는 목표·설계·실행 상태를 추가하지 않는다. Summary는 관련 문서를 찾는 안내이고 정책·Acceptance Criteria의 원본은 본문이다. 관련성이 불명확하거나 요약이 없어 제목만으로 판단하기 어려우면 본문을 확인한다. 기존 Requirement를 요약 추가만을 위해 일괄 수정하지 않는다.
-
-Summary 다음 세 절은 분리해 유지한다.
-
-- **Context**에는 현재 문제와 해결 목적을 적는다.
-- **Requirement**에는 적용 조건, 원하는 동작과 반드시 지킬 제약을 적는다. 기존 규칙은 필요한 절을 참조하고, 요청 밖 기능·설정·관리 도구를 추가하지 않는다.
-- **Acceptance Criteria**에는 결과를 확인할 수 있는 사례를 적는다. 오해할 여지가 있으면 실패·경계 상황에서 유지돼야 할 동작이나 발생해서는 안 되는 결과도 포함한다.
-
-Product Impact는 지속할 제품 규칙을 별도로 식별할 때, Non-Goals는 범위 오해를 막을 때만 둔다. Open Questions는 작성 중 사용하고 확정 뒤 빈 절·해결된 질문을 제거한다. 범위 밖 아이디어는 필요한 경우 FUTURE_IDEAS로 분리한다.
-
-편집 전후의 적용 조건·판단 주체·제품 규칙/불변식·정상/실패/예외 흐름·권한/거부·상태 전이·데이터 보존/재개·Acceptance Criteria·설계 근거를 대조해 의미와 완전성을 보존한다. 길이·항목 수·토큰 수에 기계적인 제한을 두지 않는다.
+작성·검토 전에 [명세 문서 품질 기준](references/quality.md)을 읽고 대상 문서에 적용한다.
 
 ## Write Scope
 
@@ -95,18 +59,31 @@ Product Impact는 지속할 제품 규칙을 별도로 식별할 때, Non-Goals�
 
 - `docs/PRODUCT.md`
 - `docs/ARCHITECTURE.md`
+- `docs/design/` 바로 아래의 상세 설계 Markdown 문서
 - `docs/requirements/` 바로 아래의 활성 Requirement
 - `docs/FUTURE_IDEAS.md`
 
-Requirement 작성·갱신 작업에서는 PRODUCT·ARCHITECTURE를 현재 상태를 확인하는 읽기 전용 근거로만 사용하며 함께 수정하지 않는다. 원하는 변경과 일치시키기 위해 두 문서를 선반영하지 않는다.
+Requirement 작성·갱신 작업에서는 PRODUCT·ARCHITECTURE와 상세 설계를 현재 상태를 확인하는 읽기 전용 근거로만 사용하며 함께 수정하지 않는다. 원하는 변경과 일치시키기 위해 설계 문서를 선반영하지 않는다.
 
 기본 판단표에 따른 설계 작성·보완, 사용자가 명시적으로 요청한 현행 문서의 작성·교정·정리 또는 Document Boundaries의 사용자 응답·기본값에 따라 설계 반영을 선택한 경우에는 별도 설계 작업으로 해당 범위의 설계 문서를 편집할 수 있다. 초기 설계를 제외한 설계 문서는 현재 제품 상태와 채택된 보장·설계를 나타내며 미구현 변경을 현재 동작으로 기록하지 않는다.
 
 코드, 테스트, 설정, 템플릿, 다른 Skill 파일을 포함한 나머지 파일은 수정하지 않는다. 필요한 변경을 발견하면 이유와 대상만 사용자에게 알린다.
 
+## 상세 설계 조회
+
+PRODUCT·ARCHITECTURE의 목차를 확인한 뒤 프로젝트 루트에서 실행한다.
+
+```sh
+python "<skill-dir>/scripts/read_designs.py"
+```
+
+JSON의 `designs`에는 `docs/design/*.md`의 프로젝트 상대 `path`, 첫 H1 `title`, 비어 있지 않은 `## Summary`의 `summary`가 있다. 제목이 없으면 빈 문자열, 요약이 없으면 해당 필드를 생략한다. 미커밋·미추적 파일도 읽는다. 디렉터리가 없거나 비어 있으면 빈 목록을 반환한다. 조회·디코딩 오류는 해결한 뒤 다시 확인한다.
+
+[단계별 조회와 분리 기준](references/quality.md#설계-문서)을 적용한다. 분리·통합할 때는 기존의 유효한 정책·계약을 옮기고 관련 문서의 링크를 갱신한다. 단순히 구조를 맞추려고 기존 문서를 일괄 분리하지 않는다.
+
 ## Workflow
 
-1. 대상 프로젝트의 `PRODUCT.md`·`ARCHITECTURE.md`는 [설계 문서](#설계-문서)의 목차 기준으로 필요한 절부터 읽는다. `docs/requirements/` 바로 아래의 활성 Requirement는 [Requirement 조회](#requirement-조회) 절차로 조사하고 관련 템플릿을 확인한다. archive 본문 조회는 Requirement Lifecycle의 예외에 한한다.
+1. 대상 프로젝트에서 [상세 설계 조회](#상세-설계-조회)를 포함해 설계 문서를 단계별로 확인한다. `docs/requirements/` 바로 아래의 활성 Requirement는 [Requirement 조회](#requirement-조회) 절차로 조사하고 관련 템플릿을 확인한다. archive 본문 조회는 Requirement Lifecycle의 예외에 한한다.
 2. [의도와 결정 확인](#의도와-결정-확인)에 따라 기존 제품 규칙과 요청을 대조하고 Document Boundaries의 판단표로 작성 대상을 정한다.
 3. 중요한 미결정 사항은 대화나 검토용 초안에서 다룬다. 답변은 해당 본문에 통합하고, 결정이 필요한 동안에는 활성 Requirement로 저장·게시하지 않는다.
 4. Write Scope와 Quality Guidance에 따라 초안을 작성하거나 기존 본문의 변경안을 마련한다.
@@ -122,7 +99,7 @@ Requirement 작성·갱신 작업에서는 PRODUCT·ARCHITECTURE를 현재 상�
 작성 대상 판단에 Requirement 존재 여부가 필요하거나, 신규 작성·변경 범위 확대로 관련 문서를 찾거나, 내용 점검에서 다른 활성 Requirement와의 충돌을 확인할 때 프로젝트 루트에서 다음 명령을 실행한다.
 
 ```sh
-python .agents/skills/specification-docs/scripts/read_requirements.py
+python "<skill-dir>/scripts/read_requirements.py"
 ```
 
 결과는 `has_active`·`has_archive`의 boolean과 활성 목록 `requirements`를 담은 JSON이다. 각 항목은 원본 식별 규칙의 `title`과 프로젝트 기준 상대 `path`를 가지며, 비어 있지 않은 `## Summary`가 있으면 문자열 `summary`도 제공한다. Summary는 다음 동급·상위 제목 전까지이며 코드 블록 안의 제목은 무시한다. 없거나 빈 요약은 생략한다.
@@ -135,7 +112,7 @@ python .agents/skills/specification-docs/scripts/read_requirements.py
 
 새 Requirement를 만들기 직전에 프로젝트 루트에서 다음 명령을 실행하고 출력된 ID를 파일명과 첫 제목에 사용한다.
 ```sh
-python .agents/skills/specification-docs/scripts/next_requirement_id.py
+python "<skill-dir>/scripts/next_requirement_id.py"
 ```
 이 명령은 활성·archive Requirement의 원본 ID 중 최댓값 다음 ID를 한 줄로 출력한다. archive 디렉터리가 없으면 빈 집합으로 취급한다. 결과는 로컬 작성용 후보이며 예약이 아니므로 문서를 만들기 직전에 조회한다. Skill은 파일을 직접 나열해 번호를 계산하지 않는다. 조회가 실패하면 번호를 계산하거나 기존 문서에서 추정하지 말고 오류를 해결한다.
 
@@ -157,12 +134,13 @@ archive는 과거 근거이며 현재 정책이나 변경 목표로 자동 적�
 
 - 주요 정상·실패 흐름과 중요한 상태 전이, 권한과 거부 조건, 지켜야 할 불변 조건과 제외 범위가 명세나 기존 기준에서 분명하다.
 - 설계 문서를 편집했다면 목차에서 변경한 규칙을 찾을 수 있고 해당 절과 참조만으로 조건·예외를 파악할 수 있다. 제목을 바꿨다면 기존 링크도 확인한다.
-- PRODUCT를 읽으면 정상·실패 상황에서 사용자에게 제공할 결과와 적용 조건·제품 경계를 판단할 수 있다.
-- ARCHITECTURE를 읽으면 그 결과를 보장하는 책임 경계·정보 원본·호환 계약·복구 방식과 주요 설계 이유를 파악할 수 있다.
+- PRODUCT와 연결된 상세 설계를 읽으면 정상·실패 상황에서 사용자에게 제공할 결과와 적용 조건·제품 경계를 판단할 수 있다.
+- ARCHITECTURE와 연결된 상세 설계를 읽으면 그 결과를 보장하는 책임 경계·정보 원본·호환 계약·복구 방식과 주요 설계 이유를 파악할 수 있다.
 - 현재 구현과 채택된 기준이 다른 경우 그 차이가 드러나며 미구현 목표가 현재 동작으로 표현되지 않는다.
 - 현재 형상과의 호환에 필요한 데이터·연동 계약의 필수 형식과 실패 처리 결과를 본문 또는 정확한 상세 명세 참조로 확인할 수 있다.
 - Requirement의 Acceptance Criteria는 검증 가능하며, 모두 충족해도 사용자 의도와 어긋나는 구체적인 반례가 있는지 확인한다. 예를 들어 “완료 후 정리”를 PR 생성 직후 삭제로도 해석할 수 있다면 기존 완료 정의를 참조한다. 기준이 없고 삭제 시점에 따라 결과가 달라지면 사용자에게 확인한다.
+- 작성·변경한 상세 설계의 제목과 Summary가 기능의 범위와 의존 관계를 드러내고 본문과 일치한다. 분리·통합 후 원본과 참조를 확인했다.
 - 새로 작성하거나 변경한 Requirement의 Summary가 본문과 일치하고 관련성 판단에 필요한 범위를 담는다.
-- Requirement가 바꾸는 기존 규칙과 유지할 계약을 구분할 수 있고, 다른 활성 Requirement의 관련 본문과 대조해 의도한 변경으로 설명되지 않는 충돌이 없다. 변경 전후의 차이를 없애려고 PRODUCT·ARCHITECTURE를 선반영하지 않는다.
+- Requirement가 바꾸는 기존 규칙과 유지할 계약을 구분할 수 있고, 다른 활성 Requirement의 관련 본문과 대조해 의도한 변경으로 설명되지 않는 충돌이 없다. 변경 전후의 차이를 없애려고 설계 문서를 선반영하지 않는다.
 
 명시적인 문서 작성 요청은 해당 사용자 명세를 함께 작성하는 위임으로 취급한다. 기본 판단표에 따라 Requirement로 기록할 변경 요청은 관련 Requirement 작성·갱신의 위임으로 취급한다. 이 Skill 단계에서는 명세를 작성하며 코드 구현을 함께 수행하지 않는다.

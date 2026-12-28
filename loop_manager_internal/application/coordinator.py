@@ -11,7 +11,7 @@ from loop_manager_internal.catalog.observer import synchronize,planning_targets,
 from loop_manager_internal.execution.processes import still_running,VerifyTerminationUncertain
 from loop_manager_internal.execution.validation import verify_command,verify,fingerprint
 from loop_manager_internal.execution.validation_feedback import bounded_diagnostic
-from loop_manager_internal.git.repository import Repository,GitHub,GitError,MergeConflict
+from loop_manager_internal.git.repository import DESIGN_PATHS,Repository,GitHub,GitError,MergeConflict
 from loop_manager_internal.notifications.outbox import deliver
 from loop_manager_internal.planning.proposals import proposal,observe_pulls,record_pull,metadata,usage_body,classification
 from loop_manager_internal.storage.state import packed,TERMINAL,StateError
@@ -409,7 +409,7 @@ class Coordinator:
             return ('BLOCKED',outcome['evidence'],None)
         if not isinstance(outcome.get('tests'),str) or not outcome['tests'].strip():
             return ('INVALID_OUTPUT','실제 관련 테스트 결과 또는 미실행 사유가 필요합니다.',None)
-        protected=('docs/requirements','docs/plans','docs/PRODUCT.md','docs/ARCHITECTURE.md')
+        protected=('docs/requirements','docs/plans',*DESIGN_PATHS)
         if repository.git('status','--porcelain','--untracked-files=all','--',*protected,cwd=plan['worktree']):
             return ('BLOCKED','작업 공간에서 확정 명세 변경을 발견했습니다. 게시하지 않고 사용자 확인을 기다립니다.',None)
         # 재점검 도입 전에 이미 Verify에 진입한 G의 교정은 제외한다.

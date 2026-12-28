@@ -11,6 +11,9 @@ from loop_manager_internal.catalog.frontmatter import parse_frontmatter, require
 from loop_manager_internal.storage.state import packed, TERMINAL
 
 
+TOP_LEVEL_DESIGNS = ('docs/PRODUCT.md','docs/ARCHITECTURE.md')
+
+
 @dataclass(frozen=True)
 class Document:
     path: str
@@ -91,9 +94,10 @@ def catalog(revision, documents):
     all_ids = {}
     for document in documents:
         result.document_oids[document.path]=document.oid
-        if document.path in ('docs/PRODUCT.md','docs/ARCHITECTURE.md'):
-            result.specifications[document.path]=document
         path = PurePosixPath(document.path)
+        if document.path in TOP_LEVEL_DESIGNS or (path.parent.as_posix()=='docs/design' and path.suffix=='.md'):
+            result.specifications[document.path]=document
+            continue
         if path.suffix != '.md' or str(path.parent) not in (
                 'docs/requirements','docs/requirements/archive','docs/plans','docs/plans/archive'):
             continue
@@ -271,7 +275,7 @@ def synchronize(store, repo, snapshot, *, split=False):
 
 
 def planning_targets(store, repo, snapshot):
-    """코드·PRODUCT·G만 바뀌어서는 Planner를 호출하지 않는다."""
+    """코드·설계 문서·G만 바뀌어서는 Planner를 호출하지 않는다."""
     targets = []
     rows = {row['requirement_id']:row for row in store.rows('SELECT * FROM requirement_states WHERE repo=?',(repo,))}
     for identity,item in sorted(snapshot.requirements.items(),key=lambda pair:int(pair[0][2:]),reverse=True):

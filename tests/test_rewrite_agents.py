@@ -65,6 +65,42 @@ class AgentContractTests(unittest.TestCase):
             path.unlink()
             self.assertIn('유료',build(changed,saved)[0])
 
+    def test_detail_summary_delta_removal_and_individual_base_fallback(self):
+        path='docs/design/payment.md'
+        missing=Document('docs/design/orders.md','o','# Orders\n## Rules\nprivate')
+        top=Document('docs/PRODUCT.md','p','# Product')
+        text='\ufeff# Payment\n<!--\n## Summary\nwrong\n-->\n## Summary\n취소\n환불\n## Rules\n'
+        pay=Document(path,'v1',text+'before')
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/'docs/design').mkdir(parents=True)
+            for doc in (pay,missing,top):
+                (root/doc.path).write_bytes(doc.text.replace('\n','\r\n').encode())
+            snapshot=catalog('base',[pay,missing,top,requirement(),plan()])
+            inputs=documents(snapshot,worktree=root)
+            self.assertEqual(next(iter(inputs)),top.path)
+            self.assertIn('Payment',inputs[path])
+            self.assertIn('취소\n환불',inputs[path])
+            for part in ('wrong','Rules','before'):
+                self.assertNotIn(part,inputs[path])
+            self.assertIn('Summary 누락',inputs[missing.path])
+            self.assertNotIn('private',inputs[missing.path])
+            self.assertEqual(documents(snapshot,snapshot.plans['G-001'],worktree=root)[path],inputs[path])
+            _,saved=context_input(inputs,{},None,root)
+            self.assertNotIn(path,context_input(inputs,saved,None,root)[0])
+            edited=Document(path,'v2',text+'after')
+            snapshot=catalog('new',[edited,top,requirement()])
+            stale=documents(snapshot,worktree=root)
+            self.assertIn('base 전문',stale[path])
+            self.assertIn('after',stale[path])
+            self.assertNotIn('base 전문',stale[top.path])
+            (root/path).write_text(edited.text,encoding='utf-8')
+            delta,_=context_input(documents(snapshot,worktree=root),saved,None,root)
+            self.assertIn('제외: '+missing.path,delta)
+            self.assertIn('blob v2',delta)
+            self.assertNotIn(top.path,delta)
+            self.assertNotIn('after',delta)
+
     def test_unlinked_summary_requires_access_to_current_full_document(self):
         with tempfile.TemporaryDirectory() as directory:
             extra=requirement('R-002')
@@ -192,16 +228,26 @@ class AgentContractTests(unittest.TestCase):
             self.assertEqual([recheck_effort(provider,model,e) for e in ('low','medium','high','xhigh','max')],
                              ['medium','high','xhigh','max','max'])
 
-    def test_guidance_contains_ponytail_exactly_once_only_for_worker(self):
+    def test_guidance_shares_runtime_quality_and_limits_ponytail_to_worker(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root/'docs').mkdir()
             for role in ('common','planner','worker','reviewer','ponytail'):
                 (root/f'docs/AGENTS.{role}.md').write_text(f'지침:{role}',encoding='utf-8')
-            worker,digest = instructions(root,'worker')
-            self.assertEqual(worker.count('지침:ponytail'),1)
-            self.assertEqual(len(digest),64)
-            self.assertNotIn('지침:ponytail',instructions(root,'reviewer')[0])
+            quality=root/'.agents/skills/product-design/references/quality.md'
+            quality.parent.mkdir(parents=True)
+            quality.write_text('runtime 명세 기준',encoding='utf-8')
+            for role in ('planner','worker','reviewer'):
+                guidance,digest = instructions(root,role)
+                self.assertEqual(guidance.count('runtime 명세 기준'),1)
+                self.assertEqual(guidance.count('지침:ponytail'),1 if role=='worker' else 0)
+                self.assertEqual(len(digest),64)
+            original = instructions(root,'worker')[1]
+            quality.write_text('변경된 기준',encoding='utf-8')
+            self.assertNotEqual(instructions(root,'worker')[1],original)
+            quality.write_text('',encoding='utf-8')
+            with self.assertRaisesRegex(ValueError,'quality.md'):
+                instructions(root,'worker')
 
     def test_provider_role_permissions_and_session_arguments(self):
         codex = arguments('codex','reviewer','model','high','원본 지침',session_id='session')
@@ -238,9 +284,6 @@ class AgentContractTests(unittest.TestCase):
     def test_agent_invocation_filters_manager_secrets_and_records_unknown_usage(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
-            (root/'docs').mkdir()
-            for role in ('common','reviewer'):
-                (root/f'docs/AGENTS.{role}.md').write_text('지침',encoding='utf-8')
             store=Store(root/'state/loop-manager.db')
             store.initialize()
             store.register('owner/repo','/project','remote','main','codex')
@@ -258,7 +301,7 @@ class AgentContractTests(unittest.TestCase):
                              'OPENAI_API_KEY':'provider-key','CODEX_HOME':str(root/'absent-user-home')}), \
                  patch('loop_manager_internal.agents.provider_home._owned_directory'), \
                  patch('loop_manager_internal.agents.runner.run',side_effect=execute):
-                result=Agent(store,root/'state',root,settings).call({'repo':'owner/repo','provider':'codex'},
+                result=Agent(store,root/'state',Path(__file__).resolve().parents[1],settings).call({'repo':'owner/repo','provider':'codex'},
                     'G-001','reviewer',root,'현재 후보를 검토하세요.')
             self.assertEqual(result.kind,'SUCCESS')
             call=store.rows('SELECT * FROM agent_calls')[0]

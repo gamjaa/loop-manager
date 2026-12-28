@@ -26,6 +26,34 @@ class GitBoundaryTests(unittest.TestCase):
                 repo.git=Mock(side_effect=['base','old',name+'\0',local])
                 self.assertEqual(repo.needs_base(directory,'base'),needed)
 
+    def test_snapshot_reads_direct_design_blobs_and_rejects_invalid_entries(self):
+        repo=Repository({'repo':'owner/repo','remote_url':'remote','base_branch':'main'},'.',Mock())
+        path='docs/design/payment.md'
+        repo.git=Mock(return_value=f'100644 blob a\t{path}\0'+'100644 blob b\tdocs/design/sub/extra.md\0')
+        with patch('loop_manager_internal.git.repository.command',return_value=Mock(stdout=b'a blob 6\n# Pay\n\n')):
+            result=repo.snapshot('base')
+        self.assertIn('docs/design',repo.git.call_args.args)
+        self.assertEqual(list(result.specifications),[path])
+        self.assertEqual(result.specifications[path].text,'# Pay\n')
+        repo.git.return_value=f'120000 blob b\t{path}\0'
+        with self.assertRaises(GitError):
+            repo.snapshot('broken')
+        self.assertIn(path,repo.snapshot('base').specifications)
+        repo.git.return_value=''
+        self.assertFalse(repo.snapshot('removed').specifications)
+
+    def test_committed_design_change_cannot_be_published_by_managed_branch(self):
+        repo=Repository({'repo':'owner/repo','remote_url':'remote','base_branch':'main'},'.',Mock())
+        repo.validate_workspace=Mock()
+        repo.dirty=Mock(return_value=False)
+        repo.head=Mock(return_value='candidate')
+        repo.git=Mock(return_value='docs/design/payment.md')
+        with self.assertRaisesRegex(GitError,'확정 설계'):
+            repo.publish('work','loop-manager/G-001')
+        self.assertIn(':(glob)docs/design/*.md',repo.git.call_args.args)
+        self.assertIn('origin/main...candidate',repo.git.call_args.args)
+        repo.store.transaction.assert_not_called()
+
     def test_snapshot_batches_archived_pairs_and_isolates_observation_errors(self):
         repo=Repository({'repo':'owner/repo','remote_url':'remote','base_branch':'main'},'.',Mock())
         tree=[]
@@ -219,6 +247,9 @@ class GitPreservationTests(unittest.TestCase):
             work = repository.prepare(branch)
             (work/'cache').mkdir()
             (work/'cache'/'ignored.txt').write_bytes(b'cache\r\n')
+            (work/'docs/design/assets').mkdir(parents=True)
+            (work/'docs/design/assets/example.md').write_text('예시',encoding='utf-8')
+            (work/'docs/design/chart.svg').write_text('<svg/>',encoding='utf-8')
             (work/'worker.txt').write_text('구현',encoding='utf-8')
             candidate = repository.commit(work,branch,'구현')
             repository.publish(work,branch)
@@ -229,6 +260,8 @@ class GitPreservationTests(unittest.TestCase):
             command(['git','clone','--branch',branch,str(remote),str(peer)])
             command(['git','config','user.name','User'],cwd=peer)
             command(['git','config','user.email','user@example.com'],cwd=peer)
+            self.assertTrue((peer/'docs/design/assets/example.md').is_file())
+            self.assertTrue((peer/'docs/design/chart.svg').is_file())
             (peer/'remote-user.txt').write_text('원격 사용자',encoding='utf-8')
             command(['git','add','.'],cwd=peer)
             command(['git','commit','-m','user'],cwd=peer)

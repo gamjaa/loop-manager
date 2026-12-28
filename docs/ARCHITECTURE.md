@@ -30,6 +30,8 @@ Loop Manager는 외부 스케줄러가 호출하는 Python 프로그램이다. M
 
 Repository는 Git 트리에서 일반 문서의 blob ID를 모아 `git cat-file --batch`로 읽는다. 응답의 ID·유형·바이트 길이와 구분자를 검증하고 불완전한 조회는 반영하지 않는다. 마지막 revision의 Catalog만 메모리에 보관하며 동기화 중 추가되는 오류는 관측별로 분리한다. 원래 경로와 이름이 일치하는 보관 R은 같은 트리에서 연결하고 이름 변경·철회 등 직접 복원할 수 없는 경로만 Git 이력에서 확인한다.
 
+원격 base의 `docs/PRODUCT.md`·`docs/ARCHITECTURE.md`와 `docs/design/` 바로 아래의 일반 `.md` 파일을 같은 설계 문서 집합으로 관리한다. 폴더가 없거나 비어 있으면 상세 설계는 0개다. 상세 설계는 별도 ID나 색인 없이 경로로 식별한다. 각 경로와 blob ID를 정렬해 작업 정의와 Verify·Review 입력 지문에 포함한다. 추가·삭제·이름 변경·본문 수정 시 미완료 작업의 세대를 갱신하고 이전 입력의 결과를 재사용하지 않는다.
+
 Requirement는 `R-xxx`, ExecPlan은 `G-xxx` ID로 식별한다. 활성 문서는 `docs/requirements/`와 `docs/plans/`, 완료 문서는 각 `archive/`에 둔다. 파일 이름·경로 변경과 보관 이동은 삭제로 취급하지 않는다. 동일 ID 중복, 잘못된 frontmatter, 존재하지 않는 dependency와 순환 참조는 해당 문서·작업의 유효성 오류로 기록한다.
 
 ExecPlan은 [PLANS.md](PLANS.md)에 정의된 `id`, `title`, `sources`, `depends_on`, `complexity`, `risk`, `priority` 필드를 사용한다. `priority`가 없는 문서는 `normal`로 해석한다. 세션·실행 상태·검증 결과는 본문 metadata에 넣지 않는다.
@@ -135,7 +137,7 @@ R의 최종 충족 판단은 같은 `requirement_states`의 결과·근거로 �
 
 ### Planner 실행 조건
 
-Planner는 최초 계획, 활성 Requirement의 추가·수정·삭제, draft 질문 해소, 관련 G가 모두 소진된 Requirement의 최종 조건 확인에 필요한 경우만 실행한다. **PRODUCT·ARCHITECTURE·ExecPlan만의 변경과 코드·base SHA 변경은 독립적인 Planner 실행 사유가 아니다.** 완료 확인은 해당 R의 관련 작업을 소진한 시점에 수행하고 유효한 근거가 있으면 반복하지 않는다.
+Planner는 최초 계획, 활성 Requirement의 추가·수정·삭제, draft 질문 해소, 관련 G가 모두 소진된 Requirement의 최종 조건 확인에 필요한 경우만 실행한다. **상세 설계를 포함한 설계 문서·ExecPlan만의 변경과 코드·base SHA 변경은 독립적인 Planner 실행 사유가 아니다.** 완료 확인은 해당 R의 관련 작업을 소진한 시점에 수행하고 유효한 근거가 있으면 반복하지 않는다.
 
 ### 수동 개발·제출
 
@@ -191,13 +193,15 @@ CLI가 요청을 반영할 때 `request_id`(G·프로젝트별 고유 ID), `requ
 
 각 호출에는 Loop Manager runtime의 공통·역할별 지침과 프로젝트 고유 지침을 구분해 적용한다. **프로젝트 루트 `AGENTS.md`의 읽기·해석은 Agent CLI에 맡기고** Manager는 그 파일을 별도 등록·승인·입력 해시 검증 대상으로 삼지 않는다.
 
+공통 지침은 `docs/AGENTS.common.md`와 선택된 runtime의 [명세 스킬 품질 기준](../.agents/skills/product-design/references/quality.md)을 합쳐 전달한다. 세 역할 모두 같은 품질 기준을 지침 해시에 포함한다. 기준을 읽지 못하거나 내용이 비어 있으면 호출 전 설정 오류로 처리한다. 사용자용 명세 작성 절차와 파일 수정 권한은 자동 실행에 전달하지 않는다.
+
 | 역할 | runtime 지침 |
 |---|---|
-| Planner | `docs/AGENTS.common.md` + `docs/AGENTS.planner.md` |
+| Planner | 공통 + `docs/AGENTS.planner.md` |
 | Worker | 공통 + `docs/AGENTS.worker.md` + `docs/AGENTS.ponytail.md` |
 | Reviewer | 공통 + `docs/AGENTS.reviewer.md` |
 
-Ponytail은 Worker에 매번 정확히 한 번 전달한다. 재사용 가능한 코드·표준 도구를 우선하고 변경 범위를 작게 유지하면서 근본 원인을 해결한다. Specification Skill·Planner·PLANS에는 결과 우선·단계 구분·Progressive Disclosure를 문서 작성 기준으로 적용한다.
+Ponytail은 Worker에 매번 정확히 한 번 전달한다. 재사용 가능한 코드·표준 도구를 우선하고 변경 범위를 작게 유지하면서 근본 원인을 해결한다. product-design 스킬·Planner·PLANS에는 결과 우선·단계 구분·Progressive Disclosure를 문서 작성 기준으로 적용한다.
 
 지침은 현재 선택 runtime 원본에서 불러오고 Provider의 기존 system/developer 지침과 프로젝트 규칙을 보존한다. 적용한 지침의 내용 해시를 Agent 결과와 연결한다. 같은 Worker 세션에는 새로운 변경·미해결 실패·완료 목표 위주로 전달한다. Codex·Claude는 사용자 개인 설정 전체를 복제하지 않는 자동 실행 전용 Provider별 홈을 사용하고 필요한 인증만 안전하게 재사용한다. 공통 Provider 홈에서도 호출별 세션·임시 파일·역할별 실행 설정·출력을 분리한다. 세션이 유실되면 최신 원격 작업물과 짧은 현재 문맥으로 새 세션을 시작한다.
 
@@ -225,6 +229,8 @@ Verify는 프로젝트에서 지정한 명령·실행 환경·작업 디렉터�
 - Reviewer 결과도 diff·명세·검증 근거·지침 해시에 결합한다.
 
 ## 8. Git과 PR
+
+Worker 결과를 커밋하기 전에 PRODUCT·ARCHITECTURE·`docs/design/*.md`·Requirement·ExecPlan 경로의 미커밋·미추적 변경을 확인한다. 게시 시에는 base 이외의 브랜치에서 원격 base와 후보의 공통 조상 이후 확정 설계 경로의 변경도 검사한다. 설계 변경이 있으면 Checkpoint·재시작·수동 제출을 포함해 작업물을 보존하고 게시하지 않는다.
 
 구현 PR의 관리 메타데이터는 동일 입력의 Verify와 Review가 통과한 head를 기록한다. 계획 환경은 대상 base에서 Merge되고 실제 head가 일치하는 경우에만 두 단계의 요약을 Planner에게 제공한다. 현재 코드·테스트를 대조하며 로컬 성공 영수증을 합성하지 않는다.
 
@@ -272,7 +278,7 @@ DB 없는 새 환경에서는 Repository·base·활성/보관 문서·`loop-mana
 
 Bootstrap은 자신의 등록 원격 base에서 **검증된 실행 revision**을 선택한다. 사용자 기본 checkout이나 G의 Worktree는 실행 코드 원본이 아니다. 선택 runtime의 경로·Repository·SHA가 실제로 일치하는지만 확인하며, 다른 Worktree 변화나 과거 scope snapshot을 차단 조건으로 삼지 않는다.
 
-원격 실행 코드·스크립트·의존성·공통/역할별 `docs/AGENTS.*.md`의 실질적인 변화는 **새 단계 진입 시점에** 확인한다. 중복 조회는 마지막 성공 관측으로 억제하고 자원·사용량·PR 대기에는 변경 감시용 polling을 수행하지 않는다. Requirement·ExecPlan·PRODUCT·ARCHITECTURE만의 수정이나 SHA 변경 자체는 runtime 갱신 조건이 아니다.
+원격 실행 코드·스크립트·의존성·내장 스킬(`.agents/skills/`)·공통/역할별 `docs/AGENTS.*.md`의 실질적인 변화는 **새 단계 진입 시점에** 확인한다. 중복 조회는 마지막 성공 관측으로 억제하고 자원·사용량·PR 대기에는 변경 감시용 polling을 수행하지 않는다. Requirement·ExecPlan·설계 문서만의 수정이나 SHA 변경 자체는 runtime 갱신 조건이 아니다.
 
 갱신 필요가 확정되면 새 Agent·Verify·게시 단계의 배정을 멈추고 진행 중 호출의 안전한 반환·Checkpoint·상태 저장 뒤 최신 runtime으로 인계한다. 진행 중 호출을 강제 종료하지 않으며 G의 PR Merge도 기다리지 않는다. 자기 runtime 갱신은 새 기능 자동 개발·PR Merge와 별개의 동작이다.
 
@@ -282,7 +288,9 @@ Bootstrap은 runtime 준비 잠금 안에서 호출별 사용 표식을 만들�
 
 ### 세션 입력과 재시도
 
-Planner·Worker·Reviewer에게는 작업 공간의 `docs/PRODUCT.md`와 `docs/ARCHITECTURE.md`가 최신 base 원문과 일치할 때 파일별 제목과 줄 범위만 전달한다. 각 범위는 다음 제목 직전까지다. Agent는 관련 절과 공통 조건을 원문에서 읽는다. 파일이 없거나 원문 일치를 확인할 수 없으면 해당 문서만 base 전문으로 대체한다. 목차에 Git Blob OID를 포함해 제목과 줄 수가 같아도 본문이 바뀌면 새 목차를 전달한다.
+Planner·Worker·Reviewer의 초기 입력에는 PRODUCT·ARCHITECTURE의 목차와 제목별 줄 범위, 전체 `docs/design/*.md`의 경로·제목·Summary를 담는다. 목차의 각 범위는 다음 제목 직전까지다. Agent는 [명세 품질 기준](../.agents/skills/product-design/references/quality.md#설계-문서)에 따라 관련 문서, 관련성이 불확실한 문서, 요약이 없는 문서의 목차와 줄 범위를 작업 폴더에서 확인하고 필요한 본문과 연결된 계약을 읽는다. 별도 목록 파일은 관리하지 않는다.
+
+각 문서의 작업 폴더 원문이 최신 base와 일치할 때만 목차나 요약을 전달한다. 파일이 없거나 일치를 확인할 수 없으면 그 문서만 base 전문으로 대체한다. 목차와 요약에 blob ID를 포함해 제목·줄 수·Summary가 같아도 본문 변경을 전달한다.
 
 동일 프로젝트·작업·역할·Provider·모델·지침의 세션을 재개할 때 직전 성공 호출 ID에 연결된 `external_jobs`의 `context` 기록을 사용한다. 문서별 지문으로 변경된 목차·요약·원문과 제거된 경로만 전달한다. 세션이나 근거를 잃으면 초기 입력을 다시 구성한다. Worker·Reviewer는 G의 출처 밖에 있는 R도 최신 전문을 작업 공간에서 확인할 수 있고 Summary가 있을 때만 요약하며, 관련성이 불확실하면 전문을 확인한다.
 

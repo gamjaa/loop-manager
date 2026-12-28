@@ -1,6 +1,6 @@
 # ExecPlan 작성 기준
 
-ExecPlan은 Requirement를 실제 구현·검증할 작업으로 나눈 문서다. 자동 Planner가 계획 PR로 제안하고 사용자가 Merge해 확정한다. 직접 문서 작업과 Specification Skill은 Requirement를 작성·갱신하며 새 G를 만들지 않는다.
+ExecPlan은 Requirement를 실제 구현·검증할 작업으로 나눈 문서다. 자동 Planner가 계획 PR로 제안하고 사용자가 Merge해 확정한다. 기능별 확정 정책과 기술 계약은 필요한 경우 `docs/design/*.md`의 해당 절을 본문에서 참조한다. 직접 문서 작업과 `product-design` 스킬은 Requirement를 작성·갱신하며 새 G를 만들지 않는다.
 
 ## 식별과 metadata
 

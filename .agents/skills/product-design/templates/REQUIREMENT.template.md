@@ -1,6 +1,6 @@
 # [R-000] 변경 제목
 
-<!-- 신규 작성 직전 프로젝트 루트에서 python .agents/skills/specification-docs/scripts/next_requirement_id.py를 실행해 출력된 ID를 제목·파일명에 사용한다. 작성·권한·Ready Check·Lifecycle은 .agents/skills/specification-docs/SKILL.md를 따른다. 미결정 사항 해소 뒤 docs/requirements/ 바로 아래에 저장한다. -->
+<!-- 신규 작성 직전 product-design 스킬의 Requirement Lifecycle에 따라 프로젝트 루트에서 스킬에 포함된 scripts/next_requirement_id.py를 실행한다. 출력된 ID를 제목·파일명에 사용한다. 미결정 사항을 해소하고 Ready Check를 통과한 뒤 docs/requirements/ 바로 아래에 저장한다. -->
 
 ## Summary
 
@@ -8,7 +8,7 @@
 
 ## Context
 
-해결할 문제와 변경 목적.
+해결할 문제와 변경 목적. 관련 PRODUCT·ARCHITECTURE·docs/design/*.md의 현재 기준은 필요한 절을 참조한다.
 
 ## Requirement
 

@@ -1,4 +1,4 @@
-"""Standalone Requirement document rules owned by the specification Skill."""
+"""Standalone document rules for the product-design skill."""
 
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ def requirement_identity(text: str) -> tuple[str, str]:
     raise RequirementIdError("Requirement 첫 제목을 찾을 수 없습니다")
 
 
-def markdown_files(directory: Path, *, required: bool) -> tuple[Path, ...]:
+def markdown_files(directory: Path, *, required: bool, kind: str = "Requirement") -> tuple[Path, ...]:
     try:
         mode = directory.lstat().st_mode
     except FileNotFoundError as error:
@@ -100,9 +100,9 @@ def markdown_files(directory: Path, *, required: bool) -> tuple[Path, ...]:
             return ()
         raise RequirementIdError(f"활성 Requirement 디렉터리가 없습니다: {directory}") from error
     except OSError as error:
-        raise RequirementIdError(f"Requirement 디렉터리를 확인할 수 없습니다: {directory} ({error})") from error
+        raise RequirementIdError(f"{kind} 디렉터리를 확인할 수 없습니다: {directory} ({error})") from error
     if not stat.S_ISDIR(mode):
-        raise RequirementIdError(f"Requirement 경로가 디렉터리가 아닙니다: {directory}")
+        raise RequirementIdError(f"{kind} 경로가 디렉터리가 아닙니다: {directory}")
 
     try:
         candidates = sorted(
@@ -110,48 +110,55 @@ def markdown_files(directory: Path, *, required: bool) -> tuple[Path, ...]:
             key=lambda path: path.name,
         )
     except OSError as error:
-        raise RequirementIdError(f"Requirement 디렉터리를 읽을 수 없습니다: {directory} ({error})") from error
+        raise RequirementIdError(f"{kind} 디렉터리를 읽을 수 없습니다: {directory} ({error})") from error
 
     files: list[Path] = []
     for path in candidates:
         try:
             mode = path.lstat().st_mode
         except OSError as error:
-            raise RequirementIdError(f"Requirement 파일을 확인할 수 없습니다: {path} ({error})") from error
+            raise RequirementIdError(f"{kind} 파일을 확인할 수 없습니다: {path} ({error})") from error
         if not stat.S_ISREG(mode):
-            raise RequirementIdError(f"Requirement 경로가 일반 파일이 아닙니다: {path}")
+            raise RequirementIdError(f"{kind} 경로가 일반 파일이 아닙니다: {path}")
         files.append(path)
     return tuple(files)
 
 
-
-def requirement_summary(text: str) -> str | None:
-    """Read the first level-two Summary outside fenced code blocks."""
+def document_headings(lines: list[str]):
+    """Yield zero-based positions, levels and titles outside fences and comments."""
     fence = None
-    fence_length = 0
-    collecting = False
-    content: list[str] = []
-    for line in text.splitlines():
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
-        if fence is not None:
-            if collecting:
-                content.append(line)
-            if (marker and marker[1][0] == fence
-                    and len(marker[1]) >= fence_length and not marker[2].strip()):
+    comment = False
+    for index, line in enumerate(lines):
+        if fence:
+            closing = line.strip(" \t")
+            if not line.startswith("    ") and closing.startswith(fence) and not closing.strip(fence[0]):
                 fence = None
             continue
+        if comment or line.lstrip().startswith("<!--"):
+            comment = "-->" not in line
+            continue
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
         if marker and (marker[1][0] != "`" or "`" not in marker[2]):
-            fence, fence_length = marker[1][0], len(marker[1])
-        else:
-            heading = re.match(r"^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$", line)
-            if heading:
-                level = len(heading[1])
-                title = re.sub(r"[ \t]+#+[ \t]*$", "", heading[2] or "").strip()
-                if collecting and level <= 2:
-                    break
-                if level == 2 and title == "Summary":
-                    collecting = True
-                    continue
-        if collecting:
-            content.append(line)
-    return "\n".join(content).strip() or None
+            fence = marker[1]
+            continue
+        heading = re.match(r"^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$", line)
+        if heading:
+            title = re.sub(r"[ \t]+#+[ \t]*$", "", heading[2] or "").strip()
+            yield index, len(heading[1]), title
+
+
+def document_overview(text: str) -> tuple[str, str | None]:
+    """Find the title and the first Summary in one pass over Markdown headings."""
+    lines = text.removeprefix("\ufeff").splitlines()
+    title = ""
+    start = None
+    for index, level, name in document_headings(lines):
+        if level == 1 and not title:
+            title = name
+        if level <= 2 and start is not None:
+            return title, "\n".join(lines[start:index]).strip() or None
+        if level == 2 and name == "Summary":
+            start = index + 1
+    if start is None:
+        return title, None
+    return title, "\n".join(lines[start:]).strip() or None

@@ -6,6 +6,20 @@ Git·GitHub CLI·선택 Agent CLI를 같은 실행 계정에서 설치·인증�
 
 Windows는 Python 3.13 이상과 PowerShell 7을 사용한다. Agent는 Provider의 sandbox·자동 실행 정책을 사용하고 권한 확대를 자동 허용하지 않는다. 조직 정책·실계정 호환성의 관측 한계는 [Claude 실환경 후속 점검](FUTURE_IDEAS.md#claude-실환경-후속-점검)에 구분한다.
 
+## 명세 스킬 갱신과 기존 프로젝트 전환
+
+1. [사용자 계정에 설치](../README.md#명세-스킬-설치)한 뒤 새 세션에서 `product-design`의 경로가 Codex는 `~/.agents/skills/`, Claude Code는 `~/.claude/skills/` 아래인지 확인한다. 프로젝트의 `AGENTS.md` 등에서 기존 고정 경로를 참조한다면 스킬 이름으로 바꾼다.
+2. 이전 `specification-docs` 사용자는 `product-design`을 새로 설치한다. 프로젝트에 남은 기존 스킬 폴더와 `docs/*.template.md`는 직접 수정한 내용이 있는지 비교한다. 중복 스킬과 그대로 복사한 기본 템플릿만 검토 후 정리한다. 유지한 맞춤 템플릿은 전역 기본값보다 우선한다. 초기화 스크립트는 이 작업에 사용하지 않는다.
+3. `gh skill update product-design --dry-run`으로 확인한 뒤 `gh skill update product-design`으로 갱신한다. 주기적으로 갱신하려면 사용자 계정의 cron·작업 스케줄러에서 해당 설치 디렉터리를 지정한다. 예를 들어 Codex만 대상으로 할 때는 홈 디렉터리에서 `gh skill update product-design --dir .agents/skills --all`을 실행한다. Claude Code는 `.claude/skills`를 사용한다.
+
+자동 실행 서버에는 사용자 스킬의 설치나 갱신 작업이 필요 없다. runtime의 품질 기준을 읽을 수 없으면 해당 Agent 호출은 설정 오류로 처리한다. 선택한 revision에 스킬 파일이 포함됐는지 확인한다.
+
+## 상세 설계 운영
+
+기존 프로젝트에 `docs/design/`이 없어도 된다. 초기화 도구는 새 프로젝트에 빈 폴더를 준비한다. 독립적으로 관리할 기능이 생기면 `docs/design/<기능>.md`를 추가한다. `docs/DESIGN.template.md`가 있으면 우선하고 없으면 설치한 스킬의 `templates/DESIGN.template.md`를 사용한다. 기존 문서를 일괄 이동하지 않는다.
+
+로컬 목록은 프로젝트 루트에서 `python "<skill-dir>/scripts/read_designs.py"`로 확인한다. `<skill-dir>`은 설치한 `product-design` 폴더의 절대 경로다. Git에 추가하기 전의 문서도 표시되며, 읽기 오류가 나면 일반 파일 여부·접근 권한·UTF-8 인코딩을 확인한다. 자동 실행에는 원격 base에 반영한 파일만 확정 설계로 적용된다. 설계 변경이 필요한 경우 별도 검토 후 base에 반영한다.
+
 ## 설정
 
 `config/config.ini.example`을 `config/config.ini`로 복사한다. `--config <절대경로>`로 대체할 수 있다. 설정 파일은 안전한 배정 경계에서 다시 읽는다. 실행 중인 호출의 설정은 소급 변경하지 않는다.
@@ -73,7 +87,7 @@ python loop_manager.py --state-dir /path/to/new-state status
 
 Bootstrap은 자신의 등록 원격 base, 등록이 없으면 origin 기본 브랜치의 SHA를 선택한다. `runtimes/<SHA>`의 저장소·HEAD·진입부 계약·Python 구문을 확인한 뒤 child를 실행한다. 초기 전환은 새 구현을 원격 base에 먼저 반영한다. 사용자 checkout의 미게시 수정은 실행 코드가 아니다.
 
-새 단계 경계에서 실행 코드·스크립트·의존성·역할 지침의 실질적 변경이 확인되면 신규 배정을 멈춘다. 진행 호출은 강제 종료하지 않고 반환·Checkpoint 저장 후 인계한다. 문서 전용·SHA 전용 변화와 사용자 PR Merge 대기를 갱신 조건으로 삼지 않는다.
+새 단계 경계에서 실행 코드·스크립트·의존성·역할 지침·내장 스킬의 실질적 변경이 확인되면 신규 배정을 멈춘다. 진행 호출은 강제 종료하지 않고 반환·Checkpoint 저장 후 인계한다. 설계 문서만의 변경이나 SHA 전진, 사용자 PR Merge 대기를 갱신 조건으로 삼지 않는다.
 
 ## 역할 설정과 인수
 

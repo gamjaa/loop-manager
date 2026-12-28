@@ -270,9 +270,7 @@ class CoordinatorTests(unittest.TestCase):
         (work/'scripts').mkdir()
         (work/'scripts/verify.json').write_text(json.dumps({'version':2,
             'commands':{'windows':['tool','test'],'posix':['tool','test']},'inputs':['docs','source.py']}),encoding='utf-8')
-        (self.root/'docs').mkdir()
-        for role in ('common','worker','reviewer','ponytail'):
-            (self.root/f'docs/AGENTS.{role}.md').write_text('역할 지침:'+role,encoding='utf-8')
+        self.coordinator.root=Path(__file__).resolve().parents[1]
         self.repository.git.return_value=''
         self.repository.dirty.return_value=False
         self.repository.remote_head.return_value=None
@@ -310,6 +308,8 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(self.coordinator.run(),[])
         self.assertEqual(called,['worker','worker','reviewer'])
         self.repository.commit.assert_called_once()
+        checks=[c for c in self.repository.git.call_args_list if c.args[0]=='status']
+        self.assertTrue(any(':(glob)docs/design/*.md' in c.args for c in checks))
         self.assertEqual((work/'source.py').read_text(encoding='utf-8'),'단순화한 코드')
         self.coordinator.verify.assert_called_once()
         self.assertEqual(self.store.plan('owner/repo','G-001')['status'],'PR_OPEN')

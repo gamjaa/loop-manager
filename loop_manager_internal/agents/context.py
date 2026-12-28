@@ -15,11 +15,7 @@ def _current_file(worktree,doc):
         return False
 
 
-def _outline(doc):
-    lines=doc.text.removeprefix('\ufeff').splitlines()
-    if not lines:
-        return f'빈 문서 (blob {doc.oid})'
-    headings=[]
+def _headings(lines):
     fence=None
     comment=False
     for number,line in enumerate(lines,1):
@@ -35,9 +31,35 @@ def _outline(doc):
         if marker:
             fence=marker[1]
             continue
-        heading=re.match(r' {0,3}(#{1,6})[ \t]+(\S.*)',line)
+        heading=re.match(r' {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$',line)
         if heading:
-            headings.append((number,heading[1]+' '+heading[2].rstrip()))
+            title=re.sub(r'[ \t]+#+[ \t]*$','',heading[2] or '').strip()
+            yield number,heading[1],title
+
+
+def _design_summary(doc,lines):
+    title=''
+    start=None
+    end=len(lines)
+    for number,level,name in _headings(lines):
+        if level=='#' and not title:
+            title=name
+        if start is not None and len(level)<=2:
+            end=number-1
+            break
+        if level=='##' and name=='Summary':
+            start=number
+    summary='\n'.join(lines[start:end]).strip() if start is not None else ''
+    return f'{title or "제목 누락"} (base 상세 설계, blob {doc.oid})\n{summary or "Summary 누락 — 목차와 필요한 본문 확인"}'
+
+
+def _outline(doc):
+    lines=doc.text.removeprefix('\ufeff').splitlines()
+    if doc.path.startswith('docs/design/'):
+        return _design_summary(doc,lines)
+    if not lines:
+        return f'빈 문서 (blob {doc.oid})'
+    headings=[(number,level+' '+title) for number,level,title in _headings(lines)]
     if not headings or headings[0][0]>1:
         headings.insert(0,(1,'문서 시작'))
     # 본문만 바뀌어도 세션의 기존 목차와 검토 기준을 무효화한다.
@@ -50,7 +72,8 @@ def _outline(doc):
 
 def documents(snapshot,plan=None,*,worktree):
     texts={}
-    for path,doc in snapshot.specifications.items():
+    for path in sorted(snapshot.specifications,key=lambda path:path.startswith('docs/design/')):
+        doc=snapshot.specifications[path]
         if _current_file(worktree,doc):
             texts[path]=_outline(doc)
         else:
@@ -76,7 +99,7 @@ def context_input(texts,previous,review,worktree):
     before=previous.get('documents',{})
     parts=['현재 base 문서와 브랜치 편집을 대조하세요.']
     if before:
-        parts.append('이전 세션의 변경 없는 문서는 재사용하고, 문맥이 불충분하면 원문을 확인하세요.')
+        parts.append('변경 없는 문서만 재사용하세요. 변경·제외된 문서에 근거한 판단은 폐기하고 관련 본문을 다시 확인하세요.')
     for path in sorted(before.keys()-hashes.keys()):
         parts.append(f'현재 기준에서 제외: {path}')
     for path,text in texts.items():

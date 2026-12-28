@@ -22,13 +22,41 @@ Copy-Item config/config.ini.example config/config.ini
 
 선택 Provider의 모델·effort와 선택 사항인 Telegram을 설정한다. 실제 config는 커밋하지 않는다. Linux setup은 실행 PATH를 저장하므로 Git·gh·Agent CLI가 보이는 같은 계정의 터미널에서 실행한다.
 
+## 설계와 변경 문서
+
+| 경로 | 책임 |
+|---|---|
+| `docs/PRODUCT.md` | 제품 전체 목표·주요 기능·공통 정책·불변 조건 |
+| `docs/ARCHITECTURE.md` | 시스템 구조·기술 선택·책임 경계·공통 계약 |
+| `docs/design/*.md` | 기능·도메인별 상세 제품 정책과 기술 설계 |
+| `docs/requirements/*.md` | 현재 기준에서 원하는 변경과 완료 조건 |
+| `docs/plans/*.md` | 변경을 구현·검증할 ExecPlan |
+| `docs/FUTURE_IDEAS.md` | 미확정 아이디어와 후속 검토 사항 |
+
+작은 프로젝트는 두 상위 설계만으로 시작할 수 있다. 예를 들어 결제를 독립적으로 관리할 때는 `docs/design/payment.md`에 결제 정책과 연동 계약을 함께 둔다. 상세 설계에는 제목과 `## Summary`를 작성한다. [분리와 조회 기준](.agents/skills/product-design/references/quality.md#설계-문서)
+
+## 명세 스킬 설치
+
+`product-design`으로 직접 명세를 작성·검토할 때는 사용하는 Agent에 맞춰 사용자 계정에 한 번 설치한다. 자동 실행은 선택한 Loop Manager runtime에 포함된 품질 기준을 사용하므로 이 설치가 필요 없다.
+
+```sh
+# Codex
+gh skill install gamjaa/loop-manager product-design --allow-hidden-dirs --agent codex --scope user
+# Claude Code
+gh skill install gamjaa/loop-manager product-design --allow-hidden-dirs --agent claude-code --scope user
+```
+
+프로젝트 루트에서 Codex에 `$product-design 주문 취소 조건을 요구사항으로 정리해줘`처럼 요청한다. 갱신은 `gh skill update product-design`으로 한다. [주기적 갱신과 기존 프로젝트 전환](docs/OPERATIONS.md#명세-스킬-갱신과-기존-프로젝트-전환)
+
 ## 프로젝트 준비
 
 아래 절차는 Loop Manager로 개발을 자동화할 프로젝트에 적용한다. Loop Manager 자체는 [개발 지침](AGENTS.md#자체-개발)에 따라 일반 Git 작업으로 직접 개발한다.
 
-빈 문서 구조는 `bash scripts/copy-project-files.sh /path/to/project` 또는 `pwsh -File scripts/copy-project-files.ps1 -TargetPath D:\repo\project`로 복사한다. 두 스크립트 모두 기존 폴더를 재사용하고 같은 이름의 파일을 덮어쓰며, 복사 대상과 같은 이름의 스킬 폴더(`.agents/skills/<스킬명>`)는 삭제 후 교체하며, 그 밖의 복사 대상이 아닌 기존 파일과 스킬은 보존한다. 재실행하면 `PRODUCT.md`·`ARCHITECTURE.md`는 템플릿으로, `FUTURE_IDEAS.md`는 빈 문서로 덮어쓴다.
+새 프로젝트의 문서 구조는 `bash scripts/copy-project-files.sh /path/to/project` 또는 `pwsh -File scripts/copy-project-files.ps1 -TargetPath D:\repo\project`로 초기화한다. 프로젝트의 `docs/*.template.md`가 있으면 해당 템플릿을 우선하고 없으면 스킬에 포함된 기본값을 쓴다. 스킬과 템플릿 파일은 프로젝트에 복사하지 않는다.
 
-`docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, 활성 `docs/requirements/*.md`를 작성해 원격 base에 commit·push한다. Planner의 `docs/plans/*.md`는 계획 PR을 검토·Merge한 뒤 실행한다. 사용자가 base에 직접 반영한 유효한 G도 실행하며 `draft: true`인 G는 제외한다. 필수 검증 명령은 프로젝트가 제공한다. [Verify 계약](docs/VERIFY.md)
+**기존 프로젝트의 스킬 갱신에 초기화 스크립트를 사용하지 않는다.** 재실행하면 `PLANS.md`를 덮어쓰고 `PRODUCT.md`·`ARCHITECTURE.md`를 템플릿으로, `FUTURE_IDEAS.md`를 빈 문서로 초기화한다.
+
+`docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, 필요한 상세 설계, 활성 `docs/requirements/*.md`를 작성해 원격 base에 commit·push한다. Planner의 `docs/plans/*.md`는 계획 PR을 검토·Merge한 뒤 실행한다. 사용자가 base에 직접 반영한 유효한 G도 실행하며 `draft: true`인 G는 제외한다. 필수 검증 명령은 프로젝트가 제공한다. [Verify 계약](docs/VERIFY.md)
 
 ## 명령
 
@@ -68,6 +96,6 @@ PR 생성은 완료가 아니다. 실제 Merge 후 G를 보관하고 R의 최신
 - [운영 안내](docs/OPERATIONS.md): 상태·설정·수동 작업·복구·runtime
 - [검증](docs/VERIFY.md): 프로젝트 명령과 이 저장소의 WSL/Windows 검증
 - [PRODUCT](docs/PRODUCT.md), [ARCHITECTURE](docs/ARCHITECTURE.md): 정책·설계 계약
-- [PLANS](docs/PLANS.md), [Specification Skill](.agents/skills/specification-docs/SKILL.md): 문서 작성
+- [PLANS](docs/PLANS.md), [product-design 스킬](.agents/skills/product-design/SKILL.md): 문서 작성
 
 Worker 품질 지침에는 [Ponytail](https://github.com/DietrichGebert/ponytail)을 매 호출 한 번 적용한다.

@@ -1,5 +1,7 @@
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
+import json
+import shutil
 import os
 import runpy
 import sqlite3
@@ -15,7 +17,7 @@ from loop_manager_internal.catalog import frontmatter as shared_frontmatter
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = runpy.run_path(
-    str(ROOT / ".agents/skills/specification-docs/scripts/next_requirement_id.py")
+    str(ROOT / ".agents/skills/product-design/scripts/next_requirement_id.py")
 )
 
 
@@ -114,8 +116,8 @@ class RequirementIdQueryTest(unittest.TestCase):
 
     def test_deployed_skill_uses_colocated_parser_without_manager_package(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            script_directory = root / ".agents/skills/specification-docs/scripts"
+            root = Path(directory) / "대상 프로젝트"
+            script_directory = Path(directory) / "user home/.agents/skills/product-design/scripts"
             script_directory.mkdir(parents=True)
             script = script_directory / "next_requirement_id.py"
             script.write_bytes(Path(TOOL["__file__"]).read_bytes())
@@ -152,6 +154,44 @@ class RequirementIdQueryTest(unittest.TestCase):
             }
             self.assertEqual((status, stdout.getvalue(), stderr.getvalue()), (0, "R-010\n", ""))
             self.assertEqual(after, before)
+
+    def test_standalone_design_inventory_reads_local_changes_and_fails_without_partial_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "대상 프로젝트"
+            root.mkdir()
+            skill = Path(directory) / "user home/.agents/skills/product-design"
+            shutil.copytree(ROOT / ".agents/skills/product-design", skill)
+            self.assertIn("name: product-design", (skill / "SKILL.md").read_text(encoding="utf-8"))
+            for name in ("PRODUCT", "ARCHITECTURE", "DESIGN", "REQUIREMENT"):
+                self.assertTrue((skill / "templates" / f"{name}.template.md").is_file())
+            script = skill / "scripts/read_designs.py"
+            tool = runpy.run_path(str(script))
+            requirements = runpy.run_path(str(skill / "scripts/read_requirements.py"))
+            self._write(root, "docs/requirements/change.md", "# [R-001] Change\n## Summary\n목표\n## Context\n배경")
+            self.assertEqual(requirements["read_requirements"](root)["requirements"],
+                             [{"path": "docs/requirements/change.md", "title": "Change", "summary": "목표"}])
+            query = tool["read_designs"]
+            self.assertEqual(query(root), {"designs": []})
+            (root / "docs/design").mkdir(parents=True)
+            self.assertEqual(query(root), {"designs": []})
+            self._write(root, "docs/design/sub/ignored.md", "# Other")
+            self._write(root, "docs/design/orders.md", "# Orders\n## States\nactive")
+            name = "docs/design/payment.md"
+            pay = self._write(root, name, "\ufeff~~~\n# Example\n## Summary\n~~~\n# Payment\n"
+                              "## Summary\n승인\n취소\n## Rules\n상세")
+            with mock.patch.object(Path, "cwd", return_value=root), mock.patch.object(sys, "argv", [str(script)]):
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(tool["main"](), 0)
+                self.assertEqual(json.loads(output.getvalue()), {"designs": [
+                    {"path": "docs/design/orders.md", "title": "Orders"},
+                    {"path": name, "title": "Payment", "summary": "승인\n취소"}]})
+                pay.write_text("# Payment\n## Summary\n수정", encoding="utf-8")
+                self.assertEqual(query(root)["designs"][1]["summary"], "수정")
+                pay.write_bytes(b"\xff")
+                with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors:
+                    self.assertEqual(tool["main"](), 1)
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn("payment.md", errors.getvalue())
 
     def test_invalid_documents_fail_without_partial_stdout(self):
         invalid_documents = (

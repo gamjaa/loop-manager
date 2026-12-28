@@ -113,6 +113,18 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(self.store.apply('owner/repo','G-001',generation,'old','WORKING','VERIFYING'))
         self.assertEqual(self.store.plan('owner/repo','G-001')['status'],'READY')
 
+    def test_design_add_edit_delete_invalidates_execution_without_replanning(self):
+        path='docs/design/payment.md'
+        self.sync([requirement(),plan()])
+        self.planned()
+        for oid in ('one','two',None):
+            generation=self.store.claim('owner/repo','G-001','READY','WORKING','old')
+            detail=[Document(path,oid,'# Payment\n## Summary\nsame\n## Rules\n'+oid)] if oid else []
+            snapshot=self.sync([requirement(),plan(),*detail])
+            self.assertFalse(self.store.apply('owner/repo','G-001',generation,'old','WORKING','VERIFYING'))
+            self.assertEqual(self.store.plan('owner/repo','G-001')['status'],'READY')
+            self.assertEqual(planning_targets(self.store,'owner/repo',snapshot),[])
+
     def test_product_change_invalidates_execution_but_is_not_a_planner_trigger(self):
         self.sync([requirement(),plan(),Document('docs/PRODUCT.md','p1','제품 규칙')])
         self.planned()

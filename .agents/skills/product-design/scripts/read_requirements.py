@@ -3,22 +3,19 @@
 from __future__ import annotations
 
 import json
+import runpy
 import sys
 from pathlib import Path
-from types import ModuleType
 
-_DOCUMENTS = Path(__file__).with_name("requirement_documents.py")
-_DOCUMENT_MODULE = ModuleType("_specification_requirement_documents")
-_DOCUMENT_MODULE.__file__ = str(_DOCUMENTS)
-exec(compile(_DOCUMENTS.read_bytes(), str(_DOCUMENTS), "exec"), _DOCUMENT_MODULE.__dict__)
-RequirementIdError = _DOCUMENT_MODULE.RequirementIdError
-requirement_identity = _DOCUMENT_MODULE.requirement_identity
+_documents = runpy.run_path(str(Path(__file__).with_name("requirement_documents.py")))
+RequirementIdError = _documents["RequirementIdError"]
+requirement_identity = _documents["requirement_identity"]
 
 
 def read_requirements(root: Path) -> dict:
     directory = root / "docs/requirements"
-    active = _DOCUMENT_MODULE.markdown_files(directory, required=False)
-    archived = _DOCUMENT_MODULE.markdown_files(directory / "archive", required=False)
+    active = _documents["markdown_files"](directory, required=False)
+    archived = _documents["markdown_files"](directory / "archive", required=False)
     requirements = []
     for path in active:
         try:
@@ -27,7 +24,7 @@ def read_requirements(root: Path) -> dict:
         except (OSError, UnicodeError, RequirementIdError) as error:
             raise RequirementIdError(f"Requirement를 읽을 수 없습니다: {path} ({error})") from error
         item = {"title": title, "path": path.relative_to(root).as_posix()}
-        summary = _DOCUMENT_MODULE.requirement_summary(text)
+        _, summary = _documents["document_overview"](text)
         if summary is not None:
             item["summary"] = summary
         requirements.append(item)
@@ -36,7 +33,7 @@ def read_requirements(root: Path) -> dict:
 
 def main() -> int:
     if len(sys.argv) != 1:
-        print("사용법: python .agents/skills/specification-docs/scripts/read_requirements.py", file=sys.stderr)
+        print(f'사용법: python "{__file__}"', file=sys.stderr)
         return 2
     try:
         result = read_requirements(Path.cwd())
