@@ -139,7 +139,7 @@ def catalog(revision, documents):
     return result
 
 
-def synchronize(store, repo, snapshot):
+def synchronize(store, repo, snapshot, *, split=False):
     """완전히 관측한 Git 트리만 받는다. 오류 문서는 보존하고 독립 G를 반영한다."""
     old_requirements = {row['requirement_id']:row for row in store.rows(
         'SELECT * FROM requirement_states WHERE repo=?',(repo,))}
@@ -229,7 +229,8 @@ def synchronize(store, repo, snapshot):
             related_before=set(bindings.values()) | {key for key,row in old_requirements.items() if row['source_path'] in item['sources'] or identity in reused_plans(row)}
             if related_before & (changed|missing):
                 for related in relevant-(changed|missing):
-                    db.execute("UPDATE requirement_states SET judgment='REPLAN' WHERE repo=? AND requirement_id=?",(repo,related))
+                    db.execute("UPDATE requirement_states SET judgment='REPLAN' WHERE repo=? AND requirement_id=? "
+                               "AND judgment IS NOT 'USER_DECISION'",(repo,related))
             if old and (old['specification_fingerprint']!=definition or relevant & changed
                         or identity in snapshot.archived_plans and old['source_path']!=doc.path):
                 store.cancel_notifications(db,repo,identity)
@@ -243,9 +244,26 @@ def synchronize(store, repo, snapshot):
             if identity not in snapshot.plans and identity not in snapshot.archived_plans:
                 store.cancel(repo,identity,snapshot.revision,'원격 base의 전체 트리에서 G 철회 확인')
         current_requirements=store.rows('SELECT * FROM requirement_states WHERE repo=?',(repo,))
+        withdrawn={row['requirement_id'] for row in current_requirements if row['judgment']=='WITHDRAWN'}
         for old in store.rows('SELECT * FROM exec_plans WHERE repo=?',(repo,)):
             identity=old['plan_id']
+            if old['status'] in TERMINAL or identity not in snapshot.plans:
+                continue
             sources=set(json.loads(old['sources']))
+            # 분리 실행에서는 다른 환경의 과거 로컬 reuses를 알 수 없다.
+            bound=set(json.loads(old['source_requirements']).values())
+            if split and bound and bound<=withdrawn and 'docs/PRODUCT.md' not in sources:
+                if not snapshot.requirements:
+                    store.cancel(repo,identity,snapshot.revision,'연결 Requirement 철회와 남은 목표 부재')
+                elif old['status']!='BLOCKED':
+                    reason='원래 Requirement가 철회됐습니다. 공유 G라면 sources에 남은 Requirement를 추가하고, 불필요하면 G를 철회하세요.'
+                    with store.transaction() as db:
+                        db.execute("UPDATE exec_plans SET status='BLOCKED',block_reason=? WHERE repo=? AND plan_id=?",
+                                   (reason,repo,identity))
+                        db.execute('UPDATE exec_plan_runs SET generation=generation+1,worker_result=NULL WHERE repo=? AND plan_id=?',
+                                   (repo,identity))
+                        store.notify(db,f'sources:{repo}:{identity}:{old["source_oid"]}',repo,identity,f'{identity} {reason}')
+                continue
             linked={row['requirement_id'] for row in current_requirements if related_plans(row,[old])}
             if linked & missing and not linked & snapshot.requirements.keys() and 'docs/PRODUCT.md' not in sources:
                 store.cancel(repo,identity,snapshot.revision,'연결 Requirement의 확정 철회와 남은 유효 목표 부재')
@@ -260,7 +278,7 @@ def planning_targets(store, repo, snapshot):
         row = rows.get(identity)
         if item['document'].path in snapshot.errors:
             continue
-        if row and row['judgment']=='UNRESOLVED' and row['judgment_revision']==item['document'].oid:
+        if row and row['judgment'] in ('UNRESOLVED','USER_DECISION') and row['judgment_revision']==item['document'].oid:
             continue
         if row is None or row['last_planned_source_oid'] != item['document'].oid or row['judgment']=='REPLAN':
             targets.append((identity,'requirement_changed'))

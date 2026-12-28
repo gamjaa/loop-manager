@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import io
+from dataclasses import replace
 import json
 import os
 from contextlib import contextmanager
@@ -44,13 +46,15 @@ def remove_checkout(path):
 
 def command(argv, cwd=None, *, data=None, timeout=120, check=True):
     environment = dict(os.environ, GIT_TERMINAL_PROMPT='0', GCM_INTERACTIVE='never', GH_PROMPT_DISABLED='1')
+    binary=isinstance(data,bytes)
     try:
         result = subprocess.run(argv,cwd=cwd,input=data,capture_output=True,timeout=timeout,
-                                env=environment,encoding='utf-8',errors='strict')
+                                env=environment,encoding=None if binary else 'utf-8')
     except subprocess.TimeoutExpired as error:
         raise GitError(f'{argv[0]} 명령 시간이 초과됐습니다. 실제 원격 결과를 재관측합니다.') from error
     if check and result.returncode:
-        raise GitError(f'{argv[0]} 명령 실패 ({result.returncode}): {result.stderr.strip()}')
+        error=result.stderr.decode('utf-8','replace') if binary else result.stderr
+        raise GitError(f'{argv[0]} 명령 실패 ({result.returncode}): {error.strip()}')
     return result
 
 
@@ -72,6 +76,7 @@ class Repository:
         self.identity = hashlib.sha256(self.repo.encode()).hexdigest()[:20]
         self.mirror = self.state_dir/'repositories'/f'{self.identity}.git'
         self.ownership = None
+        self._catalog = None
 
     def register_roles(self,mode):
         from loop_manager_internal.git.ownership import Ownership
@@ -103,20 +108,39 @@ class Repository:
             return self.git('rev-parse','--verify',f'refs/remotes/origin/{self.base}^{{commit}}')
 
     def snapshot(self, revision):
+        # synchronize가 추가하는 로컬 오류는 다음 관측에 전파하지 않는다.
+        cached=self._catalog
+        if cached is not None and cached.revision==revision:
+            return replace(cached,errors=cached.errors.copy())
         raw = self.git('ls-tree','-rz','--full-tree',revision,'--','docs/requirements','docs/plans','docs/PRODUCT.md','docs/ARCHITECTURE.md')
-        documents = []
+        entries=[]
         for record in raw.split('\0'):
             if not record:
                 continue
             header,path = record.split('\t',1)
             mode,kind,oid = header.split()
             if kind == 'blob' and mode in ('100644','100755') and path.endswith('.md'):
-                content = command(['git','show',f'{revision}:{path}'],cwd=self.mirror).stdout
-                documents.append(Document(path,oid,content))
+                entries.append((path,oid))
+        documents=[]
+        if entries:
+            request=''.join(oid+'\n' for _,oid in entries).encode('ascii')
+            stream=io.BytesIO(command(['git','cat-file','--batch'],cwd=self.mirror,data=request).stdout)
+            for path,oid in entries:
+                header=stream.readline().split()
+                if len(header)!=3 or header[:2]!=[oid.encode('ascii'),b'blob'] or not header[2].isdigit():
+                    raise GitError(f'문서 blob 조회 실패: {path}')
+                content=stream.read(int(header[2]))
+                if stream.read(1)!=b'\n':
+                    raise GitError(f'불완전한 문서 blob: {path}')
+                documents.append(Document(path,oid,content.decode('utf-8').replace('\r\n','\n').replace('\r','\n')))
         result=catalog(revision,documents)
+        archived={value['document'].path.replace('/archive/','/'):value for value in result.archived_requirements.values()}
         paths={source for item in (*result.plans.values(),*result.archived_plans.values()) for source in item['sources']
                if source.startswith('docs/requirements/') and source not in result.document_oids}
         for path in paths:
+            if path in archived:
+                result.source_history[path]=archived[path]
+                continue
             previous=self.git('log','-1','--format=%H','--diff-filter=AM',revision,'--',path)
             if not previous:
                 continue
@@ -127,7 +151,8 @@ class Repository:
                 continue
             oid=self.git('rev-parse',f'{previous}:{path}')
             result.source_history[path]={'id':identity,'document':Document(path,oid,content)}
-        return result
+        self._catalog=result
+        return replace(result,errors=result.errors.copy())
 
     def remote_head(self, branch):
         lines = self.git('ls-remote','--heads','origin',f'refs/heads/{branch}').splitlines()
@@ -212,7 +237,26 @@ class Repository:
             if self.git('rev-parse',ref,cwd=path)!=revision:
                 raise GitError('base가 다시 변경되어 다음 관측에서 확인합니다.')
         ancestor=self.git('merge-base','HEAD',revision,cwd=path)
-        return ancestor!=revision and not self.archive_only(ancestor,revision,cwd=path)
+        if ancestor==revision or self.archive_only(ancestor,revision,cwd=path):
+            return False
+        # 명시된 검증 범위 밖이며 후보가 건드리지 않은 안내 문서만 제외한다.
+        names=set(self.git('diff','--name-only','-z','--no-renames',ancestor,revision,cwd=path).strip('\0').split('\0'))
+        if not names <= {'README.md','docs/FUTURE_IDEAS.md'}:
+            return True
+        manifest=Path(path)/'scripts/verify.json'
+        try:
+            values=json.loads(manifest.read_text(encoding='utf-8'))
+        except (OSError,ValueError):
+            return True
+        inputs=values.get('inputs') if isinstance(values,dict) and values.get('version')==2 else None
+        if not isinstance(inputs,list) or not inputs:
+            return True
+        for item in inputs:
+            if not isinstance(item,str) or not re.fullmatch(r'[\w./-]+',item) or '..' in item or item.startswith('/'):
+                return True
+            if any(Path(name).is_relative_to(item) for name in names):
+                return True
+        return bool(self.git('diff','--name-only',ancestor,'HEAD','--',*sorted(names),cwd=path))
 
     def empty_candidate(self,path,revision):
         return self.archive_only('HEAD',revision,cwd=path)
@@ -243,7 +287,6 @@ class Repository:
         return self.head(path)
 
     def publish(self,path,branch,*,published=False):
-        self.check_owner()
         self.validate_workspace(path,branch)
         if self.dirty(path):
             raise GitError('미커밋 작업을 게시 성공으로 처리할 수 없습니다.')
@@ -381,6 +424,7 @@ class GitHub:
     def __init__(self, repo):
         self.repo = repo
         self.check_owner = None
+        self.comment_versions = {}
 
     def api(self,path,*,method='GET',payload=None):
         if method!='GET' and self.check_owner:

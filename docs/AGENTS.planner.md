@@ -9,4 +9,4 @@
 - SATISFIED는 최신 R 전체 AC가 실제 구현·테스트로 충족되고 남은 제안 작업이 불필요함을 확인한 경우만 반환한다. G가 없거나 Merge됐다는 사실만으로 R 완료를 추정하지 않는다.
 - 계획 PR에만 있는 사용자 편집까지 판단에 반영한다. 미확정·근거 부족이면 UNRESOLVED를 반환한다.
 
-최종 JSON은 `result`(PLANNED/SATISFIED/UNRESOLVED)와 비어 있지 않은 `evidence`를 포함한다. 계획을 추가하지 않고 기존 확정 G를 재사용한다면 evidence에 해당 G와 남은 범위를 명시한다.
+최종 JSON은 `result`(PLANNED/SATISFIED/UNRESOLVED)와 비어 있지 않은 `evidence`를 포함한다. 기존 확정 G를 재사용한다면 G 파일은 수정하지 않고 `reuses`에 G-ID 목록을, `evidence`에 해당 G와 남은 범위를 명시한다. Manager가 계획 PR에 누락된 `sources` 연결을 추가한다.

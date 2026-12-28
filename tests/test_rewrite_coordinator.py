@@ -144,11 +144,31 @@ class CoordinatorTests(unittest.TestCase):
         self.github.pull.return_value=item
         self.github.api.return_value=[{'author_association':'OWNER',
             'body':'<!-- loop-manager:note '+'a'*32+' candidate USER_DECISION -->\n사용자 선택 필요'}]
+        from loop_manager_internal.planning import feedback
+        feedback.receive(self.store,self.github,item,'G-001')
+        # 수신 직후 중단돼도 다음 관측 전에 이미 차단된 상태여야 한다.
+        self.assertEqual(self.store.plan('owner/repo','G-001')['status'],'BLOCKED')
         self.assertEqual(self.coordinator.run(),[])
         self.github.set_draft.assert_called_once_with(item,True)
         self.assertEqual(self.store.plan('owner/repo','G-001')['status'],'BLOCKED')
         self.coordinator.agent.call.assert_not_called()
         self.repository.prepare.assert_not_called()
+
+    def test_repeated_agent_errors_require_matching_stage_and_input(self):
+        for role,error in [('worker','NO_PROGRESS'),('worker','INVALID_OUTPUT'),('reviewer','INVALID_OUTPUT')]:
+            state='WORKING' if role=='worker' else 'REVIEWING'
+            for index,value in enumerate(('one','two','two')):
+                with self.store.transaction() as db:
+                    if not index:
+                        db.execute("UPDATE exec_plans SET status=? WHERE plan_id='G-001'",(state,))
+                    db.execute('UPDATE exec_plan_runs SET retry_after=NULL')
+                generation=self.store.claim('owner/repo','G-001',state,state,value)
+                self.assertIsNotNone(generation)
+                self.coordinator.candidate=lambda *args:(None,value)
+                future=Future()
+                future.set_result((error,'same',None) if role=='worker' else SimpleNamespace(kind=error,message='same'))
+                self.coordinator.finish((role,'owner/repo','G-001',generation,value),future)
+                self.assertEqual(self.store.plan('owner/repo','G-001')['status'],'BLOCKED' if index==2 else state)
 
     def test_reviewer_outage_keeps_verified_candidate_then_retries_review_only(self):
         self.repository.snapshot.return_value=catalog('base',[requirement(),plan(),plan('G-002',draft=True)])
@@ -456,6 +476,24 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(self.coordinator.handoff_target,'new-runtime')
         self.coordinator.verify.assert_not_called()
         self.assertEqual(self.store.plan('owner/repo','G-001')['status'],'VERIFYING')
+
+    def test_new_base_after_worker_commit_reuses_work_for_verify_without_stale_push(self):
+        self.coordinator.mode='executor'
+        self.repository.snapshot.return_value=catalog('base',[requirement(),plan(),plan('G-002',draft=True)])
+        with self.store.transaction() as db:
+            db.execute("UPDATE exec_plans SET status='WORKING' WHERE plan_id='G-001'")
+            db.execute("UPDATE exec_plan_runs SET worktree='work',candidate_sha='old',worker_result=? WHERE plan_id='G-001'",
+                       ('{"result":"CANDIDATE","generation":0}',))
+        self.repository.needs_base.side_effect=lambda *_: not self.repository.merge.called
+        self.repository.head.side_effect=lambda *_: 'merged' if self.repository.merge.called else 'old'
+        self.coordinator.worker=Mock(side_effect=AssertionError('Worker 재호출'))
+        self.coordinator.verify=Mock(return_value=(True,'ok'))
+        self.assertEqual(self.coordinator.run(),[])
+        self.repository.merge.assert_called_once_with('work','loop-manager/G-001','base')
+        self.repository.publish.assert_not_called()
+        self.coordinator.verify.assert_called_once()
+        self.assertEqual(self.coordinator.verify.call_args.args[1]['candidate_sha'],'merged')
+        self.assertEqual(self.published,['G-001'])
 
     def test_restart_after_worker_commit_resumes_publication_without_agent(self):
         with self.store.transaction() as db:

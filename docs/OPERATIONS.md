@@ -94,6 +94,8 @@ Bootstrap은 자신의 등록 원격 base, 등록이 없으면 origin 기본 브
 
 관리 PR의 `CORRECTION`은 근거를 확인해 교정하고 `SUGGESTION`은 선택적으로 검토한다. `USER_DECISION`은 사용자가 명세 또는 Draft Decision에 결정을 반영한다. 차단된 G에는 필요시 `unblock`을 사용한다. 일반 댓글이나 AI 합의로 승인하지 않는다.
 
+이미 Merge된 계획 PR에 미해결 판단 요청이 있으면 base의 해당 Requirement에 결정을 반영한다. 분리 실행에서 원래 Requirement가 철회되어 공유 여부를 확인할 수 없는 경우에는 남은 Requirement 경로를 ExecPlan의 `sources`에 추가하거나 불필요한 ExecPlan을 철회한다. 변경을 base에 반영하면 두 서버가 다시 관측한다.
+
 ## 상태 보존과 환경 인수
 
 기존 DB를 자동 초기화·마이그레이션하지 않는다. 전환은 이전 Writer 종료 → 기존 상태 디렉터리 별도 보관 → 새 상태 경로 `init` → 같은 원격/base로 `add` 순서다. 실행 중 WAL의 `-wal`·`-shm`을 임의 삭제하지 않는다. 백업은 Writer 종료 후 DB 복사 또는 SQLite 백업 도구를 사용한다.

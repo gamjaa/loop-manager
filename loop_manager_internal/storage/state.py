@@ -351,8 +351,9 @@ class Store:
             if not changed:
                 return None
             generation = row['generation'] + 1
-            db.execute('UPDATE exec_plan_runs SET generation=?,input_fingerprint=?,retry_after=NULL,last_error=NULL '
-                       'WHERE repo=? AND plan_id=?', (generation,fingerprint,repo,plan_id))
+            previous=row['last_error'] if expected_status==next_status and row['input_fingerprint']==fingerprint else None
+            db.execute('UPDATE exec_plan_runs SET generation=?,input_fingerprint=?,retry_after=NULL,last_error=? '
+                       'WHERE repo=? AND plan_id=?', (generation,fingerprint,previous,repo,plan_id))
             if expected_status=='READY':
                 db.execute('UPDATE exec_plan_runs SET progress_at=? WHERE repo=? AND plan_id=?',(time.time(),repo,plan_id))
             return generation
@@ -367,6 +368,8 @@ class Store:
                 return False
             db.execute('UPDATE exec_plans SET status=?,block_reason=? WHERE repo=? AND plan_id=?',
                        (next_status,reason,repo,plan_id))
+            if success and (stage or candidate_sha):
+                db.execute('UPDATE exec_plan_runs SET last_error=NULL WHERE repo=? AND plan_id=?',(repo,plan_id))
             if row['status']=='BLOCKED' or next_status in ('PR_OPEN','MERGED') or candidate_sha and candidate_sha!=row['candidate_sha']:
                 self.cancel_notifications(db,repo,plan_id)
             if candidate_sha:

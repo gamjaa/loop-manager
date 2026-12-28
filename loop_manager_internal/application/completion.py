@@ -107,7 +107,7 @@ def final_usage(store,github,repo,scope,kind):
 
 def sessions(store,state_dir,repo,scope):
     with store.transaction() as db:
-        db.execute("DELETE FROM external_jobs WHERE repo=? AND kind='note' AND target=?",(repo,scope))
+        db.execute("DELETE FROM external_jobs WHERE repo=? AND kind IN ('note','decision') AND target=?",(repo,scope))
     calls = store.rows('SELECT provider,session_id,invocation_id FROM agent_calls WHERE repo=? AND scope=?',(repo,scope))
     for call in calls:
         session = call['session_id']

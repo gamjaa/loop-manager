@@ -110,6 +110,70 @@ class ProposalTests(unittest.TestCase):
         self.assertFalse(proposal(self.store,self.repository,self.github,self.agent,self.snapshot,'R-001','requirement_changed'))
         self.agent.call.assert_not_called()
 
+    def test_comments_skip_unchanged_version_and_retry_failed_reads(self):
+        from loop_manager_internal.planning import feedback
+        self.github.repo='owner/repo'
+        self.github.comment_versions={}
+        self.github.api.side_effect=[GitError('temporary'),[],[],[]]
+        item=dict(pull(),comments=1,updated_at='v1')
+        for _ in range(5):
+            feedback.receive(self.store,self.github,item,'R-001')
+        self.assertEqual(self.github.api.call_count,2)
+        feedback.receive(self.store,self.github,dict(item,updated_at='v2'),'R-001')
+        feedback.receive(self.store,self.github,dict(item,comments=2,updated_at='v2'),'R-001')
+        self.assertEqual(self.github.api.call_count,4)
+
+    def test_merged_plan_question_survives_restart_without_calling_planner(self):
+        item=pull(merged=True,draft=False)
+        self.github.repo='owner/repo'
+        self.github.api.return_value=[{'author_association':'OWNER',
+            'body':'<!-- loop-manager:note '+'b'*32+' candidate USER_DECISION -->\npolicy'}]
+        record_pull(self.store,'owner/repo',item,{'kind':'planning','primary_requirement_id':'R-001','plan_ids':['G-001']})
+        self.agent.call.return_value.decision={'result':'SATISFIED','evidence':'ok'}
+        for _ in range(2):
+            self.assertFalse(proposal(self.store,self.repository,self.github,self.agent,self.snapshot,'R-001','final_acceptance'))
+        self.agent.call.assert_not_called()
+        self.repository.prepare.assert_not_called()
+        self.assertEqual(self.store.rows('SELECT judgment FROM requirement_states')[0]['judgment'],'USER_DECISION')
+
+    def test_shared_g_source_is_proposed_for_both_environments(self):
+        other=requirement('R-002',oid='r2')
+        snapshot=catalog('base',[requirement(),other,plan()])
+        synchronize(self.store,'owner/repo',snapshot)
+        self.repository.snapshot.return_value=snapshot
+        path=self.workspace/plan().path
+        path.write_text(plan().text,encoding='utf-8')
+        self.agent.call.return_value.decision={'result':'PLANNED','evidence':'same work','reuses':['G-001']}
+        self.github.ensure_pull.return_value=pull(primary='R-002',draft=False)
+        self.assertTrue(proposal(self.store,self.repository,self.github,self.agent,snapshot,'R-002','requirement_changed'))
+        self.github.ensure_pull.assert_called_once()
+        self.assertIn('  - '+other.path,path.read_text(encoding='utf-8'))
+        linked=pull(merged=True,primary='R-002',draft=False)
+        linked['body']=self.github.ensure_pull.call_args.args[3]
+        self.github.pulls.return_value=[linked]
+        observe_pulls(self.store,self.repository,self.github)
+        self.assertEqual(self.store.plan('owner/repo','G-001')['primary_requirement_id'],'R-001')
+        from loop_manager_internal.catalog.observer import Document
+        executor=Store(self.root/'executor.db')
+        executor.initialize()
+        executor.register('owner/repo',self.root/'source','remote','main','codex')
+        synchronize(executor,'owner/repo',snapshot)
+        for store in (executor,self.store):
+            synchronize(store,'owner/repo',catalog('withdrawn',[other,plan()]),split=True)
+            self.assertEqual(store.plan('owner/repo','G-001')['status'],'BLOCKED')
+            merged=Document(plan().path,'updated',path.read_text(encoding='utf-8'))
+            synchronize(store,'owner/repo',catalog('merged',[other,merged]),split=True)
+            self.assertEqual(store.plan('owner/repo','G-001')['status'],'READY')
+
+    def test_original_merged_plan_owner_precedes_first_source_and_later_revisions(self):
+        from loop_manager_internal.catalog.observer import Document
+        other=requirement('R-002')
+        shared=Document(plan().path,'g2',plan().text.replace('depends_on:',f'  - {other.path}\ndepends_on:'))
+        synchronize(self.store,'owner/repo',catalog('merged',[requirement(),other,shared]))
+        self.github.pulls.return_value=[pull(1,merged=True,primary='R-002'),pull(2,merged=True,primary='R-001')]
+        observe_pulls(self.store,self.repository,self.github)
+        self.assertEqual(self.store.plan('owner/repo','G-001')['primary_requirement_id'],'R-002')
+
     def test_existing_shared_g_is_linked_without_empty_planning_pr(self):
         self.snapshot=catalog('base',[requirement(),plan()])
         synchronize(self.store,'owner/repo',self.snapshot)

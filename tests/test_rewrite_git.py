@@ -14,6 +14,44 @@ from loop_manager_internal.storage.state import Store
 
 
 class GitBoundaryTests(unittest.TestCase):
+    def test_only_unrelated_guides_outside_verify_inputs_can_skip_integration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo=Repository({'repo':'owner/repo','remote_url':'remote','base_branch':'main'},directory,Mock())
+            manifest=Path(directory)/'scripts/verify.json'
+            manifest.parent.mkdir()
+            repo.archive_only=Mock(return_value=False)
+            for inputs,name,local,needed in [('src','README.md','',False),('README.md','README.md','',True),
+                    ('src','README.md','README.md',True),('src','src/lib.py','',True),('**/*','README.md','',True)]:
+                manifest.write_text('{"version":2,"inputs":["'+inputs+'"]}',encoding='utf-8')
+                repo.git=Mock(side_effect=['base','old',name+'\0',local])
+                self.assertEqual(repo.needs_base(directory,'base'),needed)
+
+    def test_snapshot_batches_archived_pairs_and_isolates_observation_errors(self):
+        repo=Repository({'repo':'owner/repo','remote_url':'remote','base_branch':'main'},'.',Mock())
+        tree=[]
+        batch=bytearray()
+        for i in range(1,101):
+            source=requirement(f'R-{i:03}')
+            for doc in (source,plan(f'G-{i:03}')):
+                path=doc.path.replace('/[','/archive/[')
+                oid=f'{len(tree)+1:040x}'
+                data=doc.text.replace(requirement().path,source.path).replace('\n','\r\n').encode('utf-8')
+                tree.append(f'100644 blob {oid}\t{path}\0')
+                batch.extend(f'{oid} blob {len(data)}\n'.encode()+data+b'\n')
+        with patch('loop_manager_internal.git.repository.command') as run:
+            run.side_effect=[Mock(stdout=''.join(tree)),Mock(stdout=bytes(batch))]
+            snapshot=repo.snapshot('base')
+            self.assertEqual(len(snapshot.source_history),100)
+            self.assertEqual(snapshot.archived_requirements['R-001']['document'].text,requirement().text)
+            snapshot.errors['temporary']='local error'
+            self.assertFalse(repo.snapshot('base').errors)
+            self.assertEqual(run.call_count,2)
+            self.assertEqual(run.call_args.args[0],['git','cat-file','--batch'])
+            run.side_effect=[Mock(stdout=''.join(tree)),Mock(stdout=bytes(batch[:-1]))]
+            with self.assertRaises(GitError):
+                repo.snapshot('next')
+            self.assertEqual(repo.snapshot('base').revision,'base')
+
     def test_final_usage_changes_only_usage_inside_manager_region(self):
         api=GitHub('owner/repo')
         old='<!-- loop-manager:usage -->\n이전 집계\n<!-- loop-manager:usage-end -->'

@@ -74,7 +74,7 @@ class Coordinator:
         snapshot = repository.snapshot(revision)
         previous={row['plan_id']:row for row in self.store.rows('SELECT p.plan_id,p.source_oid,p.status,r.specification_fingerprint '
                   'FROM exec_plans p JOIN exec_plan_runs r USING(repo,plan_id) WHERE repo=?',(repo,))}
-        changed,_=synchronize(self.store,repo,snapshot)
+        changed,_=synchronize(self.store,repo,snapshot,split=self.mode!='all')
         prior_heads={row['pr_number']:row['head_sha'] for row in self.store.rows(
             "SELECT pr_number,head_sha FROM managed_prs WHERE repo=? AND state='OPEN'",(repo,))}
         pulls=observe_pulls(self.store,repository,github)
@@ -85,16 +85,10 @@ class Coordinator:
             if info['kind']=='planning':
                 primary=info['primary_requirement_id']
                 if self.mode!='executor' and primary in snapshot.requirements:
-                    question=feedback.receive(self.store,github,pull,primary)
-                    if question:
-                        key,text=question
-                        with self.store.transaction() as db:
-                            db.execute("UPDATE requirement_states SET judgment='UNRESOLVED',judgment_revision=source_oid,evidence=? "
-                                       "WHERE repo=? AND requirement_id=?",(text,repo,primary))
-                            self.store.notify(db,key,repo,primary,text)
+                    feedback.receive(self.store,github,pull,primary)
                     if not pull['draft'] and self.store.rows(
                             "SELECT 1 FROM requirement_states WHERE repo=? AND requirement_id=? "
-                            "AND judgment='UNRESOLVED' AND judgment_revision=source_oid",(repo,primary)):
+                            "AND judgment IN ('UNRESOLVED','USER_DECISION') AND judgment_revision=source_oid",(repo,primary)):
                         github.set_draft(pull,True)
                 continue
             if self.mode=='planner':
@@ -106,10 +100,8 @@ class Coordinator:
                 plan=self.store.plan(repo,identity)
                 if (plan['status'] not in TERMINAL and plan['status']!='BLOCKED'
                         and not plan['manual_mode']):
-                    question=feedback.receive(self.store,github,pull,identity)
-                    if question:
-                        self.block(plan,question[1])
-                        continue
+                    if feedback.receive(self.store,github,pull,identity):
+                        plan=self.store.plan(repo,identity)
                 if plan['status']=='BLOCKED' and not pull['draft']:
                     github.set_draft(pull,True)
                 if plan['status'] in TERMINAL or plan['status']=='BLOCKED' or plan['manual_mode'] in ('PREPARING','MANUAL_WORKING'):
@@ -334,7 +326,7 @@ class Coordinator:
         repository=self.repositories[repo]
         with repository.observation():
             snapshot=repository.snapshot(repository.refresh())
-            synchronize(self.store,repo,snapshot)
+            synchronize(self.store,repo,snapshot,split=self.mode!='all')
         return snapshot
 
     def prepare_worker(self,repo,plan):
@@ -407,11 +399,6 @@ class Coordinator:
         if repository.git('status','--porcelain','--untracked-files=all','--',*protected,cwd=plan['worktree']):
             return ('BLOCKED','작업 공간에서 확정 명세 변경을 발견했습니다. 게시하지 않고 사용자 확인을 기다립니다.',None)
         sha = repository.commit(plan['worktree'],plan['branch'],f'{plan["plan_id"]}: {plan["title"]}')
-        if repository.needs_base(plan['worktree'],latest.revision) is True:
-            self.store.apply(repo,plan['plan_id'],generation,input_fingerprint,'WORKING','READY')
-            return ('STALE',None,None)
-        if repository.empty_candidate(plan['worktree'],latest.revision) is True:
-            return ('BLOCKED',overlap_message(plan),None)
         evidence = outcome['evidence']+'\n'+outcome['tests']
         if outcome['result']=='CHECKPOINT' and sha==current['candidate_sha'] and current['published']:
             return ('NO_PROGRESS',evidence,None)
@@ -422,8 +409,19 @@ class Coordinator:
                                 repo,plan['plan_id'],generation,input_fingerprint)).rowcount
             if not saved:
                 return ('STALE',None,None)
-        repository.publish(plan['worktree'],plan['branch'],published=bool(plan['published'] or plan['pr_url']))
+        if not self.publish_checkpoint(repository,plan,latest.revision):
+            return ('BLOCKED',overlap_message(plan),None)
         return (outcome['result'],evidence,sha)
+
+    @staticmethod
+    def publish_checkpoint(repository,plan,revision):
+        # base가 전진하면 이전 후보 Push를 생략하고 Verify 직전 최신 base를 통합한다.
+        if repository.needs_base(plan['worktree'],revision) is True:
+            return True
+        if repository.empty_candidate(plan['worktree'],revision) is True:
+            return False
+        repository.publish(plan['worktree'],plan['branch'],published=bool(plan['published'] or plan['pr_url']))
+        return True
 
     def resume_worker_publication(self,repo,plan):
         self.catalogs[repo]=self.latest_inputs(repo)
@@ -433,12 +431,13 @@ class Coordinator:
         if result['generation']!=plan['generation']:
             return False
         repository=self.repositories[repo]
-        if (not plan['worktree'] or repository.head(plan['worktree'])!=plan['candidate_sha']
-                or repository.needs_base(plan['worktree'],self.catalogs[repo].revision) is True):
+        if not plan['worktree'] or repository.head(plan['worktree'])!=plan['candidate_sha']:
             with self.store.transaction() as db:
                 db.execute('UPDATE exec_plan_runs SET worker_result=NULL WHERE repo=? AND plan_id=?',(repo,plan['plan_id']))
             return False
-        repository.publish(plan['worktree'],plan['branch'],published=bool(plan['published'] or plan['pr_url']))
+        if not self.publish_checkpoint(repository,plan,self.catalogs[repo].revision):
+            self.block(plan,overlap_message(plan))
+            return True
         updated=self.store.apply(repo,plan['plan_id'],plan['generation'],plan['input_fingerprint'],'WORKING',
                                  'VERIFYING' if result['result']=='CANDIDATE' else 'WORKING',candidate_sha=plan['candidate_sha'])
         if updated:

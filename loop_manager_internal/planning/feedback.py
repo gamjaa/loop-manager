@@ -29,23 +29,47 @@ def comments(github,number):
 
 
 def receive(store,github,pull,scope):
-    """같은 head의 새 의견만 한 번 접수한다. 사용자 판단은 담당 환경이 보류한다."""
+    """수신 표식, 사용자 판단 보류, 알림을 같은 트랜잭션에 기록한다."""
     number,head=pull['number'],pull['head']['sha']
     if pull.get('comments')==0:
+        return
+    version=(head,pull.get('updated_at'),pull.get('comments'))
+    if version[1] and github.comment_versions.get(number)==version:
         return
     try:
         notes=list(comments(github,number))
     except (RuntimeError,OSError,ValueError):
         return
-    for token,revision,kind,text in notes:
-        if revision!=head:
-            continue
-        key=f'note:{github.repo}:{number}:{token}'
-        with store.transaction() as db:
-            inserted=db.execute("INSERT OR IGNORE INTO external_jobs(job_key,repo,kind,target,expected_input,remote_result) "
-                                "VALUES(?,?,'note',?,?,?)",(key,github.repo,scope,head,redact_secrets(text)))
-        if inserted.rowcount and kind=='USER_DECISION':
-            return key,text
+    question=None
+    repo=github.repo
+    with store.transaction() as db:
+        for token,revision,kind,text in notes:
+            if revision!=head:
+                continue
+            key=f'note:{repo}:{number}:{token}'
+            text=redact_secrets(text)
+            decision=kind=='USER_DECISION'
+            inserted=db.execute("INSERT INTO external_jobs(job_key,repo,kind,target,expected_input,remote_result,state) "
+                                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(job_key) DO UPDATE SET kind='decision',state='OBSERVED',remote_result=NULL "
+                                "WHERE external_jobs.kind='note' AND excluded.kind='decision'",
+                                (key,repo,'decision' if decision else 'note',scope,head,None if decision else text,
+                                 'OBSERVED' if decision else 'PENDING'))
+            if not decision or not inserted.rowcount:
+                continue
+            reason=f'{scope} PR #{number} 사용자 판단 필요: {text}'
+            if scope.startswith('R-'):
+                db.execute("UPDATE requirement_states SET judgment='USER_DECISION',judgment_revision=source_oid,evidence=? "
+                           "WHERE repo=? AND requirement_id=?",(reason,repo,scope))
+            else:
+                db.execute("UPDATE exec_plans SET status='BLOCKED',block_reason=? WHERE repo=? AND plan_id=? "
+                           "AND status NOT IN ('MERGED','CANCELLED')",(reason,repo,scope))
+                db.execute('UPDATE exec_plan_runs SET generation=generation+1,worker_result=NULL WHERE repo=? AND plan_id=?',
+                           (repo,scope))
+            store.notify(db,key,repo,scope,reason)
+            question=key,reason
+    if version[1]:
+        github.comment_versions[number]=version
+    return question
 
 
 def send(store,github,scope,role,target,note):

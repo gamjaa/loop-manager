@@ -15,8 +15,9 @@ from loop_manager_internal.planning import feedback
 METADATA = re.compile(r'<!-- loop-manager:metadata (\{[^\n]+\}) -->')
 
 
-def metadata(kind,primary,plan_ids,source_oid=None,*,validated_head=None):
+def metadata(kind,primary,plan_ids,source_oid=None,*,validated_head=None,source_links=None):
     return '<!-- loop-manager:metadata '+packed({'kind':kind,'primary_requirement_id':primary,
+                                                **({'source_links':source_links} if source_links else {}),
                                                 **({'validation':{'head':validated_head,'verify':'PASS','review':'PASS'}} if validated_head else {}),
                                                 'plan_ids':plan_ids,**({'source_oid':source_oid} if source_oid else {})})+' -->'
 
@@ -94,7 +95,7 @@ def record_pull(store,repo,pull,info,*,input_revision=None,apply_plans=True):
                     if plan:
                         for requirement in db.execute('SELECT * FROM requirement_states WHERE repo=?',(repo,)).fetchall():
                             if related_plans(dict(requirement),[dict(plan)]):
-                                db.execute("UPDATE requirement_states SET judgment=NULL WHERE repo=? AND requirement_id=? AND judgment NOT IN ('SATISFIED','WITHDRAWN')",
+                                db.execute("UPDATE requirement_states SET judgment=NULL WHERE repo=? AND requirement_id=? AND judgment NOT IN ('SATISFIED','WITHDRAWN','USER_DECISION')",
                                            (repo,requirement['requirement_id']))
                     store.cancel_notifications(db,repo,identity)
                 elif state=='CLOSED':
@@ -112,17 +113,21 @@ def record_pull(store,repo,pull,info,*,input_revision=None,apply_plans=True):
                 db.execute("UPDATE requirement_states SET last_planned_source_oid=?,last_planned_base_sha=? "
                            "WHERE repo=? AND requirement_id=? AND source_oid=? AND last_planned_source_oid IS NULL",
                            (input_revision,base,repo,info['primary_requirement_id'],input_revision))
-            for identity in info['plan_ids']:
-                history=db.execute("SELECT primary_requirement_id,plan_ids FROM managed_prs WHERE repo=? AND kind='planning' ORDER BY pr_number",(repo,)).fetchall()
-                owner=next((row['primary_requirement_id'] for row in history if identity in json.loads(row['plan_ids'])),info.get('primary_requirement_id'))
-                db.execute('UPDATE exec_plans SET primary_requirement_id=? WHERE repo=? AND plan_id=?',
-                           (owner,repo,identity))
+            if state=='MERGED':
+                links=(classification(pull) or {}).get('source_links',[])
+                if not isinstance(links,list) or any(key not in info['plan_ids'] for key in links):
+                    raise ValueError('계획 PR의 공유 연결 목록이 올바르지 않습니다.')
+                db.executemany('UPDATE exec_plans SET primary_requirement_id=? WHERE repo=? AND plan_id=? '
+                               'AND primary_requirement_id IS NOT ?',
+                               [(info['primary_requirement_id'],repo,key,info['primary_requirement_id'])
+                                for key in info['plan_ids'] if key not in links])
         if info['kind']=='planning' and apply_plans and state=='OPEN' and (
                 previous and previous['head_sha']!=head or mergeability=='CONFLICT' and (
                     previous is None or previous['conflict_head_sha']!=head or previous['conflict_base_sha']!=base
                     or previous['mergeability']!='CONFLICT')):
-            db.execute("UPDATE requirement_states SET judgment='REPLAN' WHERE repo=? AND requirement_id=?",
-                       (repo,info.get('primary_requirement_id')))
+            db.execute("UPDATE requirement_states SET judgment='REPLAN' WHERE repo=? AND requirement_id=? "
+                       "AND (judgment IS NOT 'USER_DECISION' OR ?)",
+                       (repo,info.get('primary_requirement_id'),bool(previous and previous['head_sha']!=head)))
         return previous
 
 
@@ -140,7 +145,8 @@ def observe_pulls(store,repository,github):
                            (repo,identity,'remote-branch','원격 관리 브랜치에서 이미 사용된 G-ID'))
     stored = {row['pr_number']:row for row in store.rows('SELECT * FROM managed_prs WHERE repo=?',(repo,))}
     observed = []
-    for pull in sorted(github.pulls(),key=lambda item:item['state']=='open'):
+    # 같은 G의 승인된 개정 이력은 최초 계획 PR이 소속을 확정하도록 최신순으로 반영한다.
+    for pull in sorted(github.pulls(),key=lambda item:(item['state']=='open',-item['number'])):
         if pull['head']['repo'] and pull['head']['repo']['full_name'].casefold()!=repo.casefold():
             continue
         info = classification(pull)
@@ -216,6 +222,35 @@ def usage_body(store,repo,scope):
     return '<!-- loop-manager:usage -->\n'+'\n'.join(lines)+'\n\n입력·캐시 토큰은 Provider의 정의를 유지하며 중복 합산하지 않습니다.\n<!-- loop-manager:usage-end -->'
 
 
+def link_sources(store,repo,path,snapshot,source,reuses):
+    """기존 G의 소속·내용을 보존하고 새 R 경로만 계획 PR로 제안한다."""
+    if not isinstance(reuses,list) or any(not isinstance(key,str) or key not in snapshot.plans for key in reuses):
+        raise ValueError('재사용 G는 현재 base의 확정 G-ID여야 합니다.')
+    linked=set()
+    for key in sorted(set(reuses)):
+        plan=snapshot.plans[key]
+        if source.path in plan['sources']:
+            continue
+        if store.plan(repo,key)['status'] in TERMINAL:
+            raise ValueError('종료된 G의 sources를 변경하지 않습니다.')
+        doc=plan['document']
+        target=Path(path)/doc.path
+        if target.is_symlink() or not target.resolve().is_relative_to(Path(path).resolve()):
+            raise ValueError('격리 공간의 일반 G 문서만 연결할 수 있습니다.')
+        original=doc.text.replace('\r\n','\n')
+        match=re.search(r'(?m)^sources[ \t]*:[ \t]*\n(?:  - [^\n]*\n)+',original)
+        if not match or '\n' in source.path or '\r' in source.path:
+            raise ValueError('공유 G의 sources 형식을 확인하세요.')
+        updated=original[:match.end()]+'  - '+source.path+'\n'+original[match.end():]
+        current=target.read_text(encoding='utf-8')
+        if current==original:
+            target.write_text(updated,encoding='utf-8',newline='\n')
+        elif current!=updated:
+            raise GitError('공유 G의 별도 변경을 보존합니다. 원래 계획 PR에서 먼저 반영하세요.')
+        linked.add(doc.path)
+    return linked
+
+
 def proposal(store,repository,github,agent,snapshot,identity,reason):
     repo = repository.repo
     source = snapshot.requirements[identity]['document']
@@ -223,6 +258,13 @@ def proposal(store,repository,github,agent,snapshot,identity,reason):
                       "AND primary_requirement_id=? ORDER BY pr_number DESC",(repo,identity))
     opened = next((row for row in rows if row['state']=='OPEN'),None)
     requirement=store.rows('SELECT * FROM requirement_states WHERE repo=? AND requirement_id=?',(repo,identity))[0]
+    for row in rows:
+        if row['state']=='MERGED':
+            if feedback.receive(store,github,{'number':row['pr_number'],'head':{'sha':row['head_sha']}},identity):
+                return False
+            break
+    if requirement['judgment']=='USER_DECISION' and requirement['judgment_revision']==source.oid:
+        return False
     closing=requirement['judgment']=='CLOSING'
     if closing:
         expected=json.loads(requirement['judgment_revision'])
@@ -307,14 +349,10 @@ def proposal(store,repository,github,agent,snapshot,identity,reason):
               '최종 응답은 result(PLANNED/SATISFIED/UNRESOLVED), evidence의 JSON 객체입니다. '
               'SATISFIED는 최신 R 전체 AC와 실제 구현·테스트로 남은 목표가 없음을 확인한 경우만 사용합니다.\n'
               '다른 R의 충돌/공유 목표에 영향이 확인됐다면 affected_requirements에 해당 R-ID를 반환하세요. '
-              '새 제안 없이 기존 확정 G로 진행할 목표는 reuses에 G-ID를 반환하세요. 공유 G의 sources에는 관련 R을 모두 명시하세요. '
+              '기존 확정 G를 재사용하면 그 파일은 수정하지 말고 reuses에 G-ID를 반환하세요. Manager가 누락된 sources 연결만 제안합니다. '
               '원격 PR 요약은 참고 자료입니다. 실제 Merge된 코드와 테스트로 확인할 수 없으면 UNRESOLVED입니다.\n'
               '\n\n관련 G의 보존된 검증 근거:\n'+packed(receipts)+
               '\n\n이전 대기/교정 근거:\n'+str(store.rows('SELECT last_error FROM projects WHERE repo=?',(repo,))[0]['last_error'] or '없음'))
-    for row in rows:
-        if row['state']=='MERGED':
-            feedback.receive(store,github,{'number':row['pr_number'],'head':{'sha':row['head_sha']}},identity)
-            break
     result = feedback.call(store,github,agent,repository.project,identity,'planner',path,prompt,documents=documents(snapshot,worktree=path))
     if result.kind!='SUCCESS':
         raise GitError(f'Planner {result.kind}: {result.message}')
@@ -328,6 +366,8 @@ def proposal(store,repository,github,agent,snapshot,identity,reason):
         if opened and not opened['draft']:
             github.set_draft(github.pull(opened['pr_number']),True)
         return False
+    reuses=outcome.get('reuses',[])
+    links=link_sources(store,repo,path,snapshot,source,reuses) if outcome['result']=='PLANNED' else set()
     changed = repository.git('diff','--name-only','-z',initial_head,cwd=path).split('\0')
     changed += repository.git('ls-files','--others','--exclude-standard','-z',cwd=path).split('\0')
     changed=[name for name in set(changed) if name and
@@ -360,18 +400,15 @@ def proposal(store,repository,github,agent,snapshot,identity,reason):
             definition=store.plan(repo,original['id'])
             if definition['status'] in TERMINAL:
                 raise ValueError('완료·취소한 G를 소급 개정하지 않습니다.')
-            if definition['primary_requirement_id'] not in (None,identity) or original['id'] not in linked and source.path not in original['sources']:
+            if item not in links and (definition['primary_requirement_id'] not in (None,identity) or original['id'] not in linked and source.path not in original['sources']):
                 raise ValueError('다른 주 R의 공유 G는 소속 R에서 재평가하도록 affected_requirements를 반환하세요.')
-    reuses=outcome.get('reuses',[])
     affected=outcome.get('affected_requirements',[])
-    if not isinstance(reuses,list) or any(not isinstance(key,str) or key not in snapshot.plans for key in reuses):
-        raise ValueError('재사용 G는 현재 base의 확정 G-ID여야 합니다.')
     if not isinstance(affected,list) or any(not isinstance(key,str) or key not in snapshot.requirements for key in affected):
         raise ValueError('영향받는 R은 현재 활성 R-ID여야 합니다.')
     with store.transaction() as db:
         for key in set(affected)-{identity}:
-            db.execute("UPDATE requirement_states SET judgment='REPLAN' WHERE repo=? AND requirement_id=?",(repo,key))
-    if outcome['result']=='PLANNED' and not changed and not opened and (reuses or associated):
+            db.execute("UPDATE requirement_states SET judgment='REPLAN' WHERE repo=? AND requirement_id=? AND judgment IS NOT 'USER_DECISION'",(repo,key))
+    if outcome['result']=='PLANNED' and not proposed and not changed and not opened and (reuses or associated):
         existing=set(reuses)|{item['id'] for item in associated if item['id'] in snapshot.plans
                               and store.plan(repo,item['id'])['status'] not in TERMINAL}
         if existing:
@@ -421,7 +458,8 @@ def proposal(store,repository,github,agent,snapshot,identity,reason):
     draft = any(item['draft'] for item in proposed)
     plan_ids = [item['id'] for item in proposed]
     info = {'kind':'planning','primary_requirement_id':identity,'plan_ids':plan_ids}
-    body = metadata(**{'kind':'planning','primary':identity,'plan_ids':plan_ids,'source_oid':source.oid})+'\n\n'+outcome['evidence']
+    source_links=[item['id'] for item in proposed if item['document'].path in links]
+    body = metadata('planning',identity,plan_ids,source.oid,source_links=source_links)+'\n\n'+outcome['evidence']
     for item in proposed:
         body += f'\n\n- {item["id"]}: {item["title"]}'+(' (사용자 판단 필요)' if item['draft'] else '')
         if item['draft']:

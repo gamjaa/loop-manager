@@ -123,7 +123,7 @@ def _manual_start(store, state_dir, item,mode):
     repository.register_roles(mode)
     if not store.rows('SELECT 1 FROM exec_plans WHERE repo=? AND plan_id=?',(repo,identity)):
         with repository.observation():
-            synchronize(store,repo,repository.snapshot(repository.refresh()))
+            synchronize(store,repo,repository.snapshot(repository.refresh()),split=mode!='all')
             observe_pulls(store,repository,GitHub(repo))
     existing = store.plan(repo,identity)
     if existing['status'] in TERMINAL or existing['draft']:
@@ -143,9 +143,9 @@ def _manual_start(store, state_dir, item,mode):
     try:
         with repository.observation():
             snapshot=repository.snapshot(repository.refresh())
-            synchronize(store,repo,snapshot)
+            synchronize(store,repo,snapshot,split=mode!='all')
         current=store.plan(repo,identity)
-        if (identity not in snapshot.plans or current['status'] in TERMINAL or current['draft']
+        if (identity not in snapshot.plans or current['status'] in TERMINAL or current['status']=='BLOCKED' or current['draft']
                 or current['source_path'] in snapshot.errors):
             raise StateError('최신 base에 실행 가능한 확정 G가 없습니다. 준비한 작업물은 보존합니다.')
         for dependency in json.loads(current['depends_on']):
