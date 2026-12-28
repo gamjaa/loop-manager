@@ -25,6 +25,13 @@ class AgentResult:
     message: str
     session_id: str | None = None
     decision: dict | None = None
+    worker_call: dict | None = None
+
+
+def recheck_effort(provider,model,effort):
+    if effort=='xhigh' and (provider=='claude' or model.startswith('gpt-6')):
+        return 'max'
+    return {'none':'low','minimal':'low','low':'medium','medium':'high','high':'xhigh'}.get(effort,effort)
 
 
 def reuse_auth(source,auth):
@@ -152,7 +159,7 @@ class Agent:
         self.store,self.state_dir,self.root,self.settings = store,Path(state_dir),Path(runtime_root),settings
 
     def call(self,project,scope,role,worktree,prompt,*,generation=None,complexity='medium',risk='medium',
-             documents=None,review=None):
+             documents=None,review=None,recheck=None):
         provider = project['provider']
         if self.store.provider_waiting(provider):
             return AgentResult('USAGE_LIMIT',f'{provider} 사용 한도 대기 중')
@@ -161,10 +168,15 @@ class Agent:
             guidance,instruction_hash = instructions(self.root,role)
         except (configparser.Error,ValueError,OSError) as error:
             return AgentResult('CONFIGURATION',redact_secrets(str(error)))
+        source_id=recheck['invocation_id'] if recheck else None
         previous = self.store.rows('SELECT session_id,invocation_id,instruction_hash,result FROM agent_calls WHERE repo=? AND scope=? AND role=? '
-                                   'AND provider=? AND model=? ORDER BY created_at DESC LIMIT 1',
-                                   (project['repo'],scope,role,provider,model))
+                                   'AND provider=? AND model=? AND (? IS NULL OR invocation_id=?) ORDER BY created_at DESC LIMIT 1',
+                                   (project['repo'],scope,role,provider,model,source_id,source_id))
         session = previous[0]['session_id'] if previous and previous[0]['instruction_hash']==instruction_hash else None
+        if recheck is not None:
+            if not session or previous[0]['result']!='SUCCESS':
+                return AgentResult('SESSION_LOST','최초 구현 세션을 재개할 수 없어 작업물을 다시 확인합니다.')
+            effort=recheck_effort(provider,model,recheck['effort'])
         context_key=f'context:{project["repo"]}:{scope}:{role}'
         context=None
         if documents is not None:
@@ -220,8 +232,11 @@ class Agent:
                     kind = 'SUCCESS'
                 except (ValueError,TypeError):
                     kind = 'INVALID_OUTPUT'
+                if recheck is not None and new_session and new_session!=session:
+                    kind,message,parsed='SESSION_LOST','재점검 세션이 최초 구현 세션과 다릅니다.',None
+            active_session=None if kind=='SESSION_LOST' else new_session or session
             with self.store.transaction() as db:
-                if context and kind=='SUCCESS' and (new_session or session):
+                if context and kind=='SUCCESS' and active_session:
                     db.execute("INSERT OR REPLACE INTO external_jobs(job_key,repo,kind,target,expected_input,remote_result,state) "
                                "VALUES(?,?,'context',?,?,?,'OBSERVED')",
                                (context_key,project['repo'],scope,invocation,json.dumps(context)))
@@ -230,10 +245,13 @@ class Agent:
                                "VALUES(?,?,'quota',?,?)",('quota:'+provider,project['repo'],provider,str(time.time()+900)))
                 db.execute('UPDATE agent_calls SET session_id=?,input_tokens=?,cache_read_tokens=?,cache_write_tokens=?,'
                            'output_tokens=?,result=? WHERE invocation_id=?',
-                           (new_session or session,usage.input_tokens if usage else None,
+                           (active_session,usage.input_tokens if usage else None,
                             usage.cached_input_tokens if usage else None,usage.cache_write_input_tokens if usage else None,
                             usage.output_tokens if usage else None,kind,invocation))
                 if kind=='SESSION_LOST':
                     db.execute('UPDATE agent_calls SET session_id=NULL WHERE repo=? AND scope=? AND role=? AND provider=? AND session_id=?',
                                (project['repo'],scope,role,provider,session))
-            return AgentResult(kind,redact_secrets(message or result.output)[-6000:],new_session,parsed)
+            worker_call=None
+            if role=='worker' and active_session and parsed and parsed['result']=='CANDIDATE':
+                worker_call={'invocation_id':invocation,'effort':effort}
+            return AgentResult(kind,redact_secrets(message or result.output)[-6000:],active_session,parsed,worker_call)

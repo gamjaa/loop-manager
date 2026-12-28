@@ -127,7 +127,7 @@ def sessions(store,state_dir,repo,scope):
                 shutil.rmtree(directory)
     with store.transaction() as db:
         db.execute('DELETE FROM agent_calls WHERE repo=? AND scope=?',(repo,scope))
-        db.execute("DELETE FROM external_jobs WHERE repo=? AND kind='context' AND target=?",(repo,scope))
+        db.execute("DELETE FROM external_jobs WHERE repo=? AND kind IN ('context','recheck') AND target=?",(repo,scope))
 
 
 def complete(store,repository,github,snapshot,*,mode='all'):

@@ -9,6 +9,7 @@ import threading
 import unittest
 from unittest.mock import Mock,patch
 
+from loop_manager_internal.agents.runner import AgentResult
 from loop_manager_internal.application.coordinator import Coordinator
 from loop_manager_internal.catalog.observer import catalog,synchronize
 from loop_manager_internal.storage.state import Store
@@ -284,8 +285,17 @@ class CoordinatorTests(unittest.TestCase):
         def agent(project,scope,role,workspace,prompt,**kwargs):
             called.append(role)
             if role=='worker':
-                (work/'source.py').write_text('수정된 코드',encoding='utf-8')
-                return SimpleNamespace(kind='SUCCESS',decision={'result':'CANDIDATE','evidence':'전체 G 구현','tests':'관련 회귀 통과'})
+                self.repository.commit.assert_not_called()
+                self.repository.publish.assert_not_called()
+                if len(called)==1:
+                    self.assertIsNone(kwargs['recheck'])
+                    (work/'source.py').write_text('수정된 코드',encoding='utf-8')
+                else:
+                    self.assertEqual(kwargs['recheck'],{'invocation_id':'first','effort':'medium'})
+                    self.assertIn('과설계·과구현',prompt)
+                    (work/'source.py').write_text('단순화한 코드',encoding='utf-8')
+                return AgentResult('SUCCESS','','session',{'result':'CANDIDATE','evidence':'전체 G 구현','tests':'관련 회귀 통과'},
+                                   {'invocation_id':'first','effort':'medium'})
             self.assertIn('필수 Verify 통과',prompt)
             return SimpleNamespace(kind='SUCCESS',decision={'result':'PASS','evidence':'독립 검토 통과'})
         self.coordinator.agent.call.side_effect=agent
@@ -298,12 +308,43 @@ class CoordinatorTests(unittest.TestCase):
         self.github.ensure_pull.return_value=item
         self.github.pull.side_effect=lambda number:{**item,'draft':self.github.set_draft.call_count==0}
         self.assertEqual(self.coordinator.run(),[])
-        self.assertEqual(called,['worker','reviewer'])
+        self.assertEqual(called,['worker','worker','reviewer'])
+        self.repository.commit.assert_called_once()
+        self.assertEqual((work/'source.py').read_text(encoding='utf-8'),'단순화한 코드')
         self.coordinator.verify.assert_called_once()
         self.assertEqual(self.store.plan('owner/repo','G-001')['status'],'PR_OPEN')
         self.assertEqual({row['stage'] for row in self.store.rows('SELECT * FROM validation_receipts WHERE success=1')},{'verify','review'})
         self.github.set_draft.assert_called_once()
-        self.assertFalse(self.store.rows('SELECT * FROM external_jobs'))
+        self.assertEqual(self.store.rows('SELECT kind,state FROM external_jobs'),[{'kind':'recheck','state':'OBSERVED'}])
+
+    def test_recheck_survives_restart_and_does_not_repeat_for_corrections(self):
+        repo='owner/repo'
+        self.repository.git.return_value=''
+        self.repository.commit.side_effect=['checkpoint','checked','corrected']
+        agent=self.coordinator.agent
+        def step(decision,expected,*,recheck=None):
+            coordinator=Coordinator(self.store,self.root,self.root,self.settings,agent=agent)
+            coordinator.repositories[repo]=self.repository
+            coordinator.github[repo]=self.github
+            coordinator.workspace_definition=Mock(return_value={'complexity':'medium','risk':'low'})
+            item=self.store.plan(repo,'G-001')
+            item['worktree']=str(self.root)
+            generation=self.store.claim(repo,'G-001',item['status'],'WORKING','input')
+            agent.call.return_value=decision
+            self.assertEqual(coordinator.worker(repo,item,generation,'input')[0],expected)
+            self.assertEqual(agent.call.call_args.kwargs['recheck'],recheck)
+        initial={'invocation_id':'initial','effort':'medium'}
+        candidate=AgentResult('SUCCESS','','sid',{'result':'CANDIDATE','evidence':'구현','tests':'통과'},initial)
+        step(AgentResult('SUCCESS','','sid',{'result':'CHECKPOINT','evidence':'중간','tests':'통과'}),'CHECKPOINT')
+        step(AgentResult('SUCCESS','',decision=candidate.decision),'INVALID_OUTPUT')
+        step(candidate,'RECHECK')
+        step(AgentResult('USAGE_LIMIT','한도'),'USAGE_LIMIT',recheck=initial)
+        step(AgentResult('SESSION_LOST','소실'),'SESSION_LOST',recheck=initial)
+        self.repository.commit.assert_called_once()
+        step(candidate,'RECHECK')
+        step(AgentResult('SUCCESS','','sid',{'result':'CANDIDATE','evidence':'교정'}),'INVALID_OUTPUT',recheck=initial)
+        step(candidate,'CANDIDATE',recheck=initial)
+        step(candidate,'CANDIDATE')
 
     def test_cancelled_generation_cannot_publish_late_worker_result(self):
         def worker(repo,item,*args):

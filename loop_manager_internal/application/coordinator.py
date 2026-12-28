@@ -366,18 +366,29 @@ class Coordinator:
             return ('STALE',None,None)
         effective=self.workspace_definition(repo,plan)
         base_plan=snapshot.plans[plan['plan_id']]
-        prompt = (f'선택 G: {plan["plan_id"]}\n현재 base: {snapshot.revision}\n'
-                  '선택 G와 최신 관련 Requirement·현재 브랜치 사용자 변경을 보존하며 구현·관련 테스트를 완료하세요. '
-                  '실제 충돌 규칙만 높은 R-ID가 우선하며 미확정 정책은 사용자 판단을 요청합니다. '
-                  '최신 base의 개인 변경을 보존하고 남은 범위만 구현하세요. 이미 모두 충족되면 USER_DECISION으로 겹친 범위와 G 수정·철회 방법을 보고합니다. '
-                  'Git Commit/Push/PR은 Manager가 담당합니다. '
-                  '최종 응답은 result(CANDIDATE/CHECKPOINT/USER_DECISION/UNRESOLVABLE_CONFLICT), evidence, '
-                  'tests(실제 targeted test 결과 또는 미실행 사유)의 JSON입니다. '
-                  'CHECKPOINT는 Verify/Review 성공이 아닙니다.\n'
-                  f'이전 교정 근거:\n{plan.get("last_error") or "없음"}')
+        key=f'recheck:{repo}:{plan["plan_id"]}'
+        jobs=self.store.rows('SELECT state,expected_input,remote_result FROM external_jobs WHERE job_key=?',(key,))
+        job=jobs[0] if jobs else None
+        binding=packed([current['specification_fingerprint'],plan['worktree']])
+        needs_recheck=not (current['manual_mode'] or current['pr_url'] or (job and job['state']=='OBSERVED'))
+        recheck=None
+        if needs_recheck and job and job['expected_input']==binding:
+            recheck=json.loads(job['remote_result'])
+        prompt = f'선택 G: {plan["plan_id"]}\n현재 base: {snapshot.revision}\n'
+        if recheck:
+            prompt+=('최초 구현 후보를 재점검하세요. 실제 변경과 호출부를 기준으로 AC 누락, 오류·경계 조건과 회귀를 확인하세요. '
+                     '이번 구현에서 생긴 과설계·과구현(불필요한 추상화·분기·중복·범위 밖 기능)을 정리하세요. '
+                     '사용자 변경과 필요한 동작·검증을 보존하고 구체적인 근거가 없으면 수정하지 마세요. '
+                     '교정한 범위의 관련 테스트를 실행하고 최초 결과를 포함한 최종 근거와 테스트 결과를 보고하세요.')
+        else:
+            prompt+=('최신 base와 현재 브랜치의 사용자 변경을 보존하며 선택 G의 남은 구현과 관련 테스트를 완료하세요. '
+                     'base에서 이미 모두 충족되면 USER_DECISION으로 겹친 범위와 G 수정·철회 방법을 보고하세요.')
+        prompt+='\nWorker 지침의 JSON 형식으로 반환하세요.'
+        if plan.get('last_error'):
+            prompt+=f'\n이전 교정 근거:\n{plan["last_error"]}'
         with repository.track_generated(plan):
             result = feedback.call(self.store,self.github[repo],self.agent,repository.project,plan['plan_id'],'worker',plan['worktree'],prompt,
-                                     documents=documents(snapshot,base_plan,worktree=plan['worktree']),
+                                     documents=documents(snapshot,base_plan,worktree=plan['worktree']),recheck=recheck,
                                      generation=generation,complexity=effective['complexity'],risk=effective['risk'])
         latest=self.latest_inputs(repo)
         current = self.store.plan(repo,plan['plan_id'])
@@ -386,6 +397,9 @@ class Coordinator:
                 or any(source in latest.errors for source in json.loads(plan['sources'])) or plan['plan_id'] not in latest.plans):
             return ('STALE',None,None)
         if result.kind!='SUCCESS':
+            if recheck and result.kind=='SESSION_LOST':
+                with self.store.transaction() as db:
+                    db.execute('DELETE FROM external_jobs WHERE job_key=? AND remote_result=?',(key,job['remote_result']))
             return (result.kind,result.message,None)
         outcome = result.decision
         if outcome['result'] in ('USER_DECISION','UNRESOLVABLE_CONFLICT'):
@@ -398,6 +412,17 @@ class Coordinator:
         protected=('docs/requirements','docs/plans','docs/PRODUCT.md','docs/ARCHITECTURE.md')
         if repository.git('status','--porcelain','--untracked-files=all','--',*protected,cwd=plan['worktree']):
             return ('BLOCKED','작업 공간에서 확정 명세 변경을 발견했습니다. 게시하지 않고 사용자 확인을 기다립니다.',None)
+        # 재점검 도입 전에 이미 Verify에 진입한 G의 교정은 제외한다.
+        if (needs_recheck and not recheck and outcome['result']=='CANDIDATE'
+                and not self.store.rows('SELECT 1 FROM validation_receipts WHERE repo=? AND plan_id=?',(repo,plan['plan_id']))):
+            if not result.worker_call:
+                return ('INVALID_OUTPUT','최초 구현 후보의 재점검에 필요한 세션 정보가 없습니다.',None)
+            with self.store.transaction() as db:
+                saved=db.execute("INSERT OR REPLACE INTO external_jobs(job_key,repo,kind,target,expected_input,remote_result) "
+                                 "SELECT ?,repo,'recheck',plan_id,?,? FROM exec_plan_runs "
+                                 "WHERE repo=? AND plan_id=? AND generation=? AND input_fingerprint=?",
+                                 (key,binding,packed(result.worker_call),repo,plan['plan_id'],generation,input_fingerprint))
+            return ('RECHECK' if saved.rowcount else 'STALE',None,None)
         sha = repository.commit(plan['worktree'],plan['branch'],f'{plan["plan_id"]}: {plan["title"]}')
         evidence = outcome['evidence']+'\n'+outcome['tests']
         if outcome['result']=='CHECKPOINT' and sha==current['candidate_sha'] and current['published']:
@@ -409,6 +434,8 @@ class Coordinator:
                                 repo,plan['plan_id'],generation,input_fingerprint)).rowcount
             if not saved:
                 return ('STALE',None,None)
+            if recheck and outcome['result']=='CANDIDATE':
+                db.execute("UPDATE external_jobs SET state='OBSERVED',remote_result=NULL WHERE job_key=?",(key,))
         if not self.publish_checkpoint(repository,plan,latest.revision):
             return ('BLOCKED',overlap_message(plan),None)
         return (outcome['result'],evidence,sha)
@@ -559,7 +586,7 @@ class Coordinator:
             return
         if kind=='worker':
             outcome,evidence,sha = result
-            if outcome=='STALE':
+            if outcome in ('STALE','RECHECK'):
                 return
             if outcome in ('BLOCKED','CONFIGURATION'):
                 self.block(plan,evidence)

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock,patch
 from types import SimpleNamespace
 
-from loop_manager_internal.agents.runner import Agent,arguments,decode_events,decision,instructions
+from loop_manager_internal.agents.runner import Agent,arguments,decode_events,decision,instructions,recheck_effort
 from loop_manager_internal.agents.context import documents,context_input
 from loop_manager_internal.catalog.observer import catalog,Document
 from tests.support.rewrite_fixtures import requirement,plan
@@ -134,6 +134,49 @@ class AgentContractTests(unittest.TestCase):
                 with patch('time.time',return_value=10**11):
                     self.assertFalse(store.provider_waiting('codex'))
 
+    def test_worker_recheck_pins_successful_session_model_and_reuses_documents(self):
+        root=Path(__file__).resolve().parents[1]
+        settings=Settings(root/'config/config.ini.example')
+        for provider in ('codex','claude'):
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as directory:
+                store=Store(Path(directory)/'loop-manager.db')
+                store.initialize()
+                store.register('owner/repo',directory,'remote','main',provider)
+                agent=Agent(store,directory,root,settings)
+                project={'repo':'owner/repo','provider':provider}
+                session='original'
+                def execute(argv,cwd,timeout,**kwargs):
+                    message=json.dumps({'result':'CANDIDATE','evidence':'ok','tests':'ok'})
+                    events=([{'type':'thread.started','thread_id':session},
+                             {'type':'item.completed','item':{'type':'agent_message','text':message}}]
+                            if provider=='codex' else [{'type':'result','session_id':session,'result':message}])
+                    kwargs['output_path'].write_text('\n'.join(map(json.dumps,events)),encoding='utf-8')
+                    return SimpleNamespace(code=0,timed_out=False,output='')
+                def call(recheck=None,complexity='low'):
+                    return agent.call(project,'G-001','worker',directory,'작업',documents={'G':'original plan'},
+                                      complexity=complexity,recheck=recheck)
+                with patch.dict(os.environ,{'CODEX_HOME':directory,'CLAUDE_CONFIG_DIR':directory}), \
+                     patch('loop_manager_internal.agents.provider_home._owned_directory'), \
+                     patch('loop_manager_internal.agents.runner.run',side_effect=execute) as run_mock:
+                    first=call().worker_call
+                    self.assertEqual(call(first,'high').kind,'SESSION_LOST')
+                    settings.values[f'{provider}.worker']['level1']='balanced,high'
+                    self.assertEqual(call(first).kind,'SUCCESS')
+                    self.assertEqual(run_mock.call_count,2)
+                    argv=run_mock.call_args.args[0]
+                    self.assertNotIn('original plan',run_mock.call_args.kwargs['input_text'])
+                    self.assertEqual(argv[argv.index('resume' if provider=='codex' else '--resume')+1],'original')
+                    if provider=='codex':
+                        self.assertIn('model_reasoning_effort="medium"',argv)
+                    else:
+                        self.assertEqual(argv[argv.index('--effort')+1],'medium')
+                    self.assertEqual(settings.profile(provider,'worker','low','low')[1],'high')
+                    session='unexpected'
+                    lost=call(first)
+                    self.assertEqual(lost.kind,'SESSION_LOST')
+                    self.assertIsNone(lost.session_id)
+                    self.assertIsNone(lost.decision)
+
     def test_example_models_and_reachable_worker_profiles_are_complete(self):
         root=Path(__file__).resolve().parents[1]
         settings=Settings(root/'config/config.ini.example')
@@ -146,6 +189,8 @@ class AgentContractTests(unittest.TestCase):
                     self.assertTrue(model)
                     self.assertTrue(effort)
             self.assertEqual(settings.profile(provider,'reviewer','low','low')[0],settings.values[f'{provider}.models']['strong'])
+            self.assertEqual([recheck_effort(provider,model,e) for e in ('low','medium','high','xhigh','max')],
+                             ['medium','high','xhigh','max','max'])
 
     def test_guidance_contains_ponytail_exactly_once_only_for_worker(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -205,9 +205,13 @@ Worker는 구현 완료 후보·Checkpoint·사용자 결정 요청·복구 불�
 
 Worker는 관련 테스트를 실행하고 필요하면 중간 Checkpoint를 요청한다. Manager가 변경을 확인해 Commit·Push하고 작업물을 보존한다. Checkpoint는 최종 Verify·Review 성공이 아니다.
 
+최초 자동 구현 후보(`CANDIDATE`)가 테스트 근거와 명세 보호 검사를 통과하면 Commit을 보류하고 `WORKING`에서 다음 Worker 배정을 기다린다. `external_jobs`의 G별 `recheck` 기록에 명세 지문·작업 경로와 후보를 만든 호출 ID·effort를 저장한다. 재점검은 해당 호출의 세션·모델·지침과 문서 지문을 재사용한다. 대기 중 effort 설정이 바뀌어도 최초 호출의 effort를 기준으로 높인다. 세션을 잃거나 호환되지 않으면 미게시 작업물을 보존하고 일반 Worker가 다시 후보를 만든다.
+
+재점검 결과에도 같은 Worker 출력·명세 보호·세대 검사를 적용한다. 실패나 Checkpoint는 재점검 완료로 처리하지 않는다. 최종 후보 Commit과 연결된 게시 대기 결과를 저장할 때 같은 트랜잭션에서 `recheck`를 `OBSERVED`로 바꾼다. 재시작·게시 재시도·후속 교정에서 완료한 재점검을 반복하지 않고 G 종료 후 세션과 함께 정리한다.
+
 ## 7. Verify와 Reviewer
 
-기본 흐름은 **Worker 관련 테스트 → 프로젝트 필수 Verify → Reviewer**다.
+자동 구현의 기본 흐름은 **Worker 관련 테스트 → 최초 후보 재점검 → 프로젝트 필수 Verify → Reviewer**다.
 
 Verify는 프로젝트에서 지정한 명령·실행 환경·작업 디렉터리·시간 제한을 사용한다. 언어별 Runner를 강제하지 않으며 테스트 내부 병렬화는 프로젝트의 기존 도구가 담당한다.
 

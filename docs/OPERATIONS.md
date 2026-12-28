@@ -21,6 +21,8 @@ Windows는 Python 3.13 이상과 PowerShell 7을 사용한다. Agent는 Provider
 | `[provider] fast_mode` | 선택 Provider Fast 요청. 생략·공란은 false |
 | `[telegram] token`, `chat_id` | 둘 다 비우면 미사용. 하나만 설정하면 오류 |
 
+최초 자동 구현 후보의 재점검은 같은 Worker 모델을 한 번 더 호출한다. 별도 설정 없이 해당 호출에만 `low → medium → high → xhigh` 순으로 한 단계 올린다. GPT-6 계열과 Claude는 `xhigh`에서 `max`를 요청하며, `max`는 유지한다. `none`·`minimal`은 `low`로 올린다. 실제 지원 수준은 모델·CLI·조직 정책에 따라 달라질 수 있다. 두 호출의 사용량은 모두 Worker에 집계한다.
+
 프로젝트별 Worker와 전역 Verify는 각각 하나다. 별도 관리 대상 수·유지보수·부분 검증 설정은 없다. 잘못된 필수 모델 설정을 다른 모델로 조용히 대체하지 않는다. Linux CLI 설치 경로가 바뀌면 같은 계정의 정상 터미널에서 `scripts/setup.sh`를 다시 실행해 `config/execution-path.txt`를 갱신한다.
 
 ## 상태와 요청

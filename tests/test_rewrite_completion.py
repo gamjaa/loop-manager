@@ -121,6 +121,8 @@ class CompletionTests(unittest.TestCase):
             auth=home/'auth.json'
             auth.write_text('인증',encoding='utf-8')
             with store.transaction() as db:
+                db.execute("INSERT INTO external_jobs(job_key,repo,kind,target,expected_input) "
+                           "VALUES('recheck:owner/repo:G-001','owner/repo','recheck','G-001','input')")
                 for invocation,scope,session in (('1','G-001','only-one'),('2','G-001','shared-session'),('3','G-002','shared-session')):
                     db.execute('INSERT INTO agent_calls(invocation_id,repo,scope,role,provider,model,session_id,instruction_hash,created_at) '
                                'VALUES(?,?,?,?,?,?,?,?,?)',(invocation,'owner/repo',scope,'worker','codex','model',session,'hash',0))
@@ -129,6 +131,7 @@ class CompletionTests(unittest.TestCase):
             self.assertTrue(shared.exists())
             self.assertTrue(auth.exists())
             self.assertEqual(len(store.rows('SELECT * FROM agent_calls')),1)
+            self.assertFalse(store.rows("SELECT 1 FROM external_jobs WHERE kind='recheck'"))
 
 
 class RuntimeRevisionTests(unittest.TestCase):
