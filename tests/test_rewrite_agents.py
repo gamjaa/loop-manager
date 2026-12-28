@@ -234,7 +234,7 @@ class AgentContractTests(unittest.TestCase):
             (root/'docs').mkdir()
             for role in ('common','planner','worker','reviewer','ponytail'):
                 (root/f'docs/AGENTS.{role}.md').write_text(f'지침:{role}',encoding='utf-8')
-            quality=root/'.agents/skills/product-design/references/quality.md'
+            quality=root/'skills/product-design/references/quality.md'
             quality.parent.mkdir(parents=True)
             quality.write_text('runtime 명세 기준',encoding='utf-8')
             for role in ('planner','worker','reviewer'):

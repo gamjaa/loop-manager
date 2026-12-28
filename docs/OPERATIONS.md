@@ -12,7 +12,7 @@ Windows는 Python 3.13 이상과 PowerShell 7을 사용한다. Agent는 Provider
 2. 이전 `specification-docs` 사용자는 `product-design`을 새로 설치한다. 프로젝트에 남은 기존 스킬 폴더와 `docs/*.template.md`는 직접 수정한 내용이 있는지 비교한다. 중복 스킬과 그대로 복사한 기본 템플릿만 검토 후 정리한다. 유지한 맞춤 템플릿은 전역 기본값보다 우선한다. 초기화 스크립트는 이 작업에 사용하지 않는다.
 3. `gh skill update product-design --dry-run`으로 확인한 뒤 `gh skill update product-design`으로 갱신한다. 주기적으로 갱신하려면 사용자 계정의 cron·작업 스케줄러에서 해당 설치 디렉터리를 지정한다. 예를 들어 Codex만 대상으로 할 때는 홈 디렉터리에서 `gh skill update product-design --dir .agents/skills --all`을 실행한다. Claude Code는 `.claude/skills`를 사용한다.
 
-자동 실행 서버에는 사용자 스킬의 설치나 갱신 작업이 필요 없다. runtime의 품질 기준을 읽을 수 없으면 해당 Agent 호출은 설정 오류로 처리한다. 선택한 revision에 스킬 파일이 포함됐는지 확인한다.
+자동 실행 서버에는 사용자 스킬의 설치나 갱신 작업이 필요 없다. 선택한 runtime의 `skills/product-design/references/quality.md`를 직접 읽으며, 읽을 수 없으면 해당 Agent 호출은 설정 오류로 처리한다. 선택한 revision에 스킬 파일이 포함됐는지 확인한다.
 
 ## 상세 설계 운영
 

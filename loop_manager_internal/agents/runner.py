@@ -59,7 +59,7 @@ def reuse_auth(source,auth):
 
 
 def instructions(root,role):
-    paths = ['docs/AGENTS.common.md','.agents/skills/product-design/references/quality.md',
+    paths = ['docs/AGENTS.common.md','skills/product-design/references/quality.md',
              f'docs/AGENTS.{role}.md']
     if role=='worker':
         paths.append('docs/AGENTS.ponytail.md')

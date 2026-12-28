@@ -33,17 +33,17 @@ Copy-Item config/config.ini.example config/config.ini
 | `docs/plans/*.md` | 변경을 구현·검증할 ExecPlan |
 | `docs/FUTURE_IDEAS.md` | 미확정 아이디어와 후속 검토 사항 |
 
-작은 프로젝트는 두 상위 설계만으로 시작할 수 있다. 예를 들어 결제를 독립적으로 관리할 때는 `docs/design/payment.md`에 결제 정책과 연동 계약을 함께 둔다. 상세 설계에는 제목과 `## Summary`를 작성한다. [분리와 조회 기준](.agents/skills/product-design/references/quality.md#설계-문서)
+작은 프로젝트는 두 상위 설계만으로 시작할 수 있다. 예를 들어 결제를 독립적으로 관리할 때는 `docs/design/payment.md`에 결제 정책과 연동 계약을 함께 둔다. 상세 설계에는 제목과 `## Summary`를 작성한다. [분리와 조회 기준](skills/product-design/references/quality.md#설계-문서)
 
 ## 명세 스킬 설치
 
-`product-design`으로 직접 명세를 작성·검토할 때는 사용하는 Agent에 맞춰 사용자 계정에 한 번 설치한다. 자동 실행은 선택한 Loop Manager runtime에 포함된 품질 기준을 사용하므로 이 설치가 필요 없다.
+`product-design`으로 직접 명세를 작성·검토할 때는 사용하는 Agent에 맞춰 사용자 계정에 한 번 설치한다. 저장소의 `skills/product-design/SKILL.md`는 `gh skill`이 기본으로 탐색하는 배포 원본이다. Loop Manager는 선택한 runtime에서 품질 기준을 직접 읽으므로 자동 실행 서버에는 전역 설치가 필요 없다.
 
 ```sh
 # Codex
-gh skill install gamjaa/loop-manager product-design --allow-hidden-dirs --agent codex --scope user
+gh skill install gamjaa/loop-manager product-design --agent codex --scope user
 # Claude Code
-gh skill install gamjaa/loop-manager product-design --allow-hidden-dirs --agent claude-code --scope user
+gh skill install gamjaa/loop-manager product-design --agent claude-code --scope user
 ```
 
 프로젝트 루트에서 Codex에 `$product-design 주문 취소 조건을 요구사항으로 정리해줘`처럼 요청한다. 갱신은 `gh skill update product-design`으로 한다. [주기적 갱신과 기존 프로젝트 전환](docs/OPERATIONS.md#명세-스킬-갱신과-기존-프로젝트-전환)
@@ -96,6 +96,6 @@ PR 생성은 완료가 아니다. 실제 Merge 후 G를 보관하고 R의 최신
 - [운영 안내](docs/OPERATIONS.md): 상태·설정·수동 작업·복구·runtime
 - [검증](docs/VERIFY.md): 프로젝트 명령과 이 저장소의 WSL/Windows 검증
 - [PRODUCT](docs/PRODUCT.md), [ARCHITECTURE](docs/ARCHITECTURE.md): 정책·설계 계약
-- [PLANS](docs/PLANS.md), [product-design 스킬](.agents/skills/product-design/SKILL.md): 문서 작성
+- [PLANS](docs/PLANS.md), [product-design 스킬](skills/product-design/SKILL.md): 문서 작성
 
 Worker 품질 지침에는 [Ponytail](https://github.com/DietrichGebert/ponytail)을 매 호출 한 번 적용한다.

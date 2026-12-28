@@ -18,7 +18,7 @@ RUNTIME_MARKER='REWRITE_RUNTIME_VERSION = 1'
 def execution_input(path):
     parsed=PurePosixPath(path)
     return (path in ('loop_manager.py','requirements.txt','run.sh','run.ps1')
-            or parsed.parts[0] in ('loop_manager_internal','scripts','.agents')
+            or parsed.parts[0] in ('loop_manager_internal','scripts','skills')
             or path.startswith('docs/AGENTS.') and path.endswith('.md')
             or path.startswith('docs/') and path.endswith('.template.md')
             or path=='docs/PLANS.md')

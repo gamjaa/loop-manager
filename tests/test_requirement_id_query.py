@@ -17,7 +17,7 @@ from loop_manager_internal.catalog import frontmatter as shared_frontmatter
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = runpy.run_path(
-    str(ROOT / ".agents/skills/product-design/scripts/next_requirement_id.py")
+    str(ROOT / "skills/product-design/scripts/next_requirement_id.py")
 )
 
 
@@ -160,7 +160,7 @@ class RequirementIdQueryTest(unittest.TestCase):
             root = Path(directory) / "대상 프로젝트"
             root.mkdir()
             skill = Path(directory) / "user home/.agents/skills/product-design"
-            shutil.copytree(ROOT / ".agents/skills/product-design", skill)
+            shutil.copytree(ROOT / "skills/product-design", skill)
             self.assertIn("name: product-design", (skill / "SKILL.md").read_text(encoding="utf-8"))
             for name in ("PRODUCT", "ARCHITECTURE", "DESIGN", "REQUIREMENT"):
                 self.assertTrue((skill / "templates" / f"{name}.template.md").is_file())

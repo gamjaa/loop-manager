@@ -193,7 +193,7 @@ CLI가 요청을 반영할 때 `request_id`(G·프로젝트별 고유 ID), `requ
 
 각 호출에는 Loop Manager runtime의 공통·역할별 지침과 프로젝트 고유 지침을 구분해 적용한다. **프로젝트 루트 `AGENTS.md`의 읽기·해석은 Agent CLI에 맡기고** Manager는 그 파일을 별도 등록·승인·입력 해시 검증 대상으로 삼지 않는다.
 
-공통 지침은 `docs/AGENTS.common.md`와 선택된 runtime의 [명세 스킬 품질 기준](../.agents/skills/product-design/references/quality.md)을 합쳐 전달한다. 세 역할 모두 같은 품질 기준을 지침 해시에 포함한다. 기준을 읽지 못하거나 내용이 비어 있으면 호출 전 설정 오류로 처리한다. 사용자용 명세 작성 절차와 파일 수정 권한은 자동 실행에 전달하지 않는다.
+공통 지침은 `docs/AGENTS.common.md`와 선택된 runtime의 [명세 스킬 품질 기준](../skills/product-design/references/quality.md)을 합쳐 전달한다. 세 역할 모두 같은 품질 기준을 지침 해시에 포함한다. 기준을 읽지 못하거나 내용이 비어 있으면 호출 전 설정 오류로 처리한다. 사용자용 명세 작성 절차와 파일 수정 권한은 자동 실행에 전달하지 않는다.
 
 | 역할 | runtime 지침 |
 |---|---|
@@ -278,7 +278,7 @@ DB 없는 새 환경에서는 Repository·base·활성/보관 문서·`loop-mana
 
 Bootstrap은 자신의 등록 원격 base에서 **검증된 실행 revision**을 선택한다. 사용자 기본 checkout이나 G의 Worktree는 실행 코드 원본이 아니다. 선택 runtime의 경로·Repository·SHA가 실제로 일치하는지만 확인하며, 다른 Worktree 변화나 과거 scope snapshot을 차단 조건으로 삼지 않는다.
 
-원격 실행 코드·스크립트·의존성·내장 스킬(`.agents/skills/`)·공통/역할별 `docs/AGENTS.*.md`의 실질적인 변화는 **새 단계 진입 시점에** 확인한다. 중복 조회는 마지막 성공 관측으로 억제하고 자원·사용량·PR 대기에는 변경 감시용 polling을 수행하지 않는다. Requirement·ExecPlan·설계 문서만의 수정이나 SHA 변경 자체는 runtime 갱신 조건이 아니다.
+원격 실행 코드·스크립트·의존성·내장 스킬(`skills/`)·공통/역할별 `docs/AGENTS.*.md`의 실질적인 변화는 **새 단계 진입 시점에** 확인한다. 중복 조회는 마지막 성공 관측으로 억제하고 자원·사용량·PR 대기에는 변경 감시용 polling을 수행하지 않는다. Requirement·ExecPlan·설계 문서만의 수정이나 SHA 변경 자체는 runtime 갱신 조건이 아니다.
 
 갱신 필요가 확정되면 새 Agent·Verify·게시 단계의 배정을 멈추고 진행 중 호출의 안전한 반환·Checkpoint·상태 저장 뒤 최신 runtime으로 인계한다. 진행 중 호출을 강제 종료하지 않으며 G의 PR Merge도 기다리지 않는다. 자기 runtime 갱신은 새 기능 자동 개발·PR Merge와 별개의 동작이다.
 
@@ -288,7 +288,7 @@ Bootstrap은 runtime 준비 잠금 안에서 호출별 사용 표식을 만들�
 
 ### 세션 입력과 재시도
 
-Planner·Worker·Reviewer의 초기 입력에는 PRODUCT·ARCHITECTURE의 목차와 제목별 줄 범위, 전체 `docs/design/*.md`의 경로·제목·Summary를 담는다. 목차의 각 범위는 다음 제목 직전까지다. Agent는 [명세 품질 기준](../.agents/skills/product-design/references/quality.md#설계-문서)에 따라 관련 문서, 관련성이 불확실한 문서, 요약이 없는 문서의 목차와 줄 범위를 작업 폴더에서 확인하고 필요한 본문과 연결된 계약을 읽는다. 별도 목록 파일은 관리하지 않는다.
+Planner·Worker·Reviewer의 초기 입력에는 PRODUCT·ARCHITECTURE의 목차와 제목별 줄 범위, 전체 `docs/design/*.md`의 경로·제목·Summary를 담는다. 목차의 각 범위는 다음 제목 직전까지다. Agent는 [명세 품질 기준](../skills/product-design/references/quality.md#설계-문서)에 따라 관련 문서, 관련성이 불확실한 문서, 요약이 없는 문서의 목차와 줄 범위를 작업 폴더에서 확인하고 필요한 본문과 연결된 계약을 읽는다. 별도 목록 파일은 관리하지 않는다.
 
 각 문서의 작업 폴더 원문이 최신 base와 일치할 때만 목차나 요약을 전달한다. 파일이 없거나 일치를 확인할 수 없으면 그 문서만 base 전문으로 대체한다. 목차와 요약에 blob ID를 포함해 제목·줄 수·Summary가 같아도 본문 변경을 전달한다.
 

@@ -27,7 +27,7 @@ New-Item -ItemType Directory -Path $directories -Force | Out-Null
 
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'docs/PLANS.md') -Destination (Join-Path $target 'docs/PLANS.md') -Force
 Set-Content -LiteralPath (Join-Path $target 'docs/FUTURE_IDEAS.md') -Value '# 후속 아이디어' -Encoding utf8
-$templates = Join-Path $sourceRoot '.agents/skills/product-design/templates'
+$templates = Join-Path $sourceRoot 'skills/product-design/templates'
 foreach ($name in 'PRODUCT', 'ARCHITECTURE') {
     $template = Join-Path $target "docs/$name.template.md"
     if (-not (Test-Path -LiteralPath $template -PathType Leaf)) {

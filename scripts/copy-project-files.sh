@@ -26,7 +26,7 @@ mkdir -p \
 
 cp "$source_root/docs/PLANS.md" "$target/docs/PLANS.md"
 printf '# 후속 아이디어\n' > "$target/docs/FUTURE_IDEAS.md"
-templates="$source_root/.agents/skills/product-design/templates"
+templates="$source_root/skills/product-design/templates"
 for name in PRODUCT ARCHITECTURE; do
     template="$target/docs/$name.template.md"
     if [[ ! -f "$template" ]]; then

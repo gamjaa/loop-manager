@@ -5,7 +5,7 @@
 Loop Manager 자체는 일반 Git 작업으로 직접 개발한다. 이 저장소의 변경을 Loop Manager에
 배정하지 않으며, 자동 실행을 위한 Requirement·ExecPlan이나 계획 PR을 만들지 않는다.
 
-문서 작성·검토에는 [product-design 스킬](.agents/skills/product-design/SKILL.md)의
+문서 작성·검토에는 [product-design 스킬](skills/product-design/SKILL.md)의
 품질 기준을 적용하되 이 저장소에서는 다음 기준을 우선한다.
 
 - 구현한 동작과 설계의 변화는 관련 PRODUCT·ARCHITECTURE·상세 설계·운영 문서에 함께 반영한다.
