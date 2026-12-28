@@ -42,6 +42,8 @@ class CoordinatorTests(unittest.TestCase):
         self.repository.track_generated.side_effect=lambda plan:nullcontext()
         self.repository.head.side_effect=lambda path:'sha:'+Path(path).name
         self.github=Mock()
+        self.github.repo='owner/repo'
+        self.github.api.return_value=[]
         self.github.pulls.return_value=[]
         self.coordinator=Coordinator(self.store,self.root,self.root,self.settings,
             repository_factory=lambda *args:self.repository,github_factory=lambda *args:self.github,agent=Mock())
@@ -60,6 +62,93 @@ class CoordinatorTests(unittest.TestCase):
                 db.execute("UPDATE exec_plans SET status='PR_OPEN' WHERE repo=? AND plan_id=?",(repo,item['plan_id']))
             return True
         self.coordinator.publish=publish
+
+    def test_modes_use_existing_ai_limit_and_planner_does_not_require_verify(self):
+        file=self.root/'config.ini'
+        file.write_text('[loop]\nmode=planner\nmax_workers=2\n',encoding='utf-8')
+        settings=Settings(file)
+        self.assertEqual((settings.mode,settings.max_ai),('planner',2))
+        file.write_text('[loop]\nmode=unknown\nmax_workers=2\n',encoding='utf-8')
+        with self.assertRaisesRegex(ValueError,'mode'):
+            Settings(file)
+        for verb in ('start','complete'):
+            args=build_parser().parse_args(['manual',verb,'owner/repo','G-001'])
+            args.mode='planner'
+            with self.assertRaisesRegex(RuntimeError,'구현 담당'):
+                execute(args,self.store,self.root)
+
+    def test_personal_code_only_does_not_schedule_agents(self):
+        self.repository.snapshot.return_value=catalog('personal',[])
+        self.github.pulls.return_value=[{'number':81,'state':'open','body':'R-001 G-001',
+            'head':{'ref':'custom','repo':{'full_name':'owner/repo'}}}]
+        for mode in ('planner','executor'):
+            self.coordinator.mode=mode
+            self.assertEqual(self.coordinator.run(),[])
+        self.coordinator.agent.call.assert_not_called()
+        self.github.pull.assert_not_called()
+        self.github.ensure_pull.assert_not_called()
+        self.repository.publish.assert_not_called()
+
+    def test_empty_candidate_after_base_update_blocks_without_marking_merged(self):
+        self.coordinator.mode='executor'
+        self.repository.snapshot.return_value=catalog('base',[requirement(),plan()])
+        with self.store.transaction() as db:
+            db.execute("UPDATE exec_plans SET status='VERIFYING' WHERE plan_id='G-001'")
+            db.execute("UPDATE exec_plan_runs SET worktree='work',candidate_sha='old' WHERE plan_id='G-001'")
+        self.repository.needs_base.return_value=True
+        self.repository.empty_candidate.return_value=True
+        self.assertEqual(self.coordinator.run(),[])
+        self.repository.merge.assert_called_once()
+        row=self.store.plan('owner/repo','G-001')
+        self.assertEqual(row['status'],'BLOCKED')
+        self.assertIn('철회',row['block_reason'])
+        self.assertFalse(self.published)
+
+    def test_planner_reads_implementation_without_adopting_or_editing_it(self):
+        self.coordinator.mode='planner'
+        item={'number':2,'html_url':'url','state':'open','merged_at':None,'draft':False,'mergeable':True,
+              'head':{'ref':'loop-manager/G-001','sha':'candidate','repo':{'full_name':'owner/repo'}},
+              'base':{'sha':'base'},'body':metadata('implementation','R-001',['G-001'])}
+        self.github.pulls.return_value=[item]
+        self.github.pull.return_value=item
+        self.assertEqual(self.coordinator.run(),[])
+        self.github.set_draft.assert_not_called()
+        self.repository.prepare.assert_not_called()
+        self.coordinator.agent.call.assert_not_called()
+        self.assertEqual(self.store.plan('owner/repo','G-001')['pr_url'],'url')
+        self.assertIsNone(self.store.plan('owner/repo','G-001')['worktree'])
+
+    def test_executor_waits_for_base_and_ignores_personal_pr_and_unmerged_plan(self):
+        self.coordinator.mode='executor'
+        self.repository.snapshot.return_value=catalog('base',[requirement(oid='changed')])
+        item={'number':1,'html_url':'url','state':'open','merged_at':None,'draft':False,'mergeable':True,
+              'head':{'ref':'loop-manager/plans/r-001-new','sha':'proposal','repo':{'full_name':'owner/repo'}},
+              'base':{'sha':'base'},'body':metadata('planning','R-001',['G-003'])}
+        personal=dict(item,number=2,head=dict(item['head'],ref='feature/G-003'))
+        self.github.pulls.return_value=[item,personal]
+        self.github.pull.return_value=item
+        self.assertEqual(self.coordinator.run(),[])
+        self.coordinator.agent.call.assert_not_called()
+        self.github.ensure_pull.assert_not_called()
+        self.github.set_draft.assert_not_called()
+        self.assertEqual(self.store.rows('SELECT pr_number FROM managed_prs'),[{'pr_number':1}])
+        self.assertFalse(self.store.rows("SELECT 1 FROM exec_plans WHERE plan_id='G-003'"))
+
+    def test_decision_comment_blocks_only_target_and_drafts_it_once(self):
+        self.coordinator.mode='executor'
+        self.repository.snapshot.return_value=catalog('base',[requirement(),plan()])
+        item={'number':2,'html_url':'url','state':'open','merged_at':None,'draft':False,'mergeable':True,
+              'head':{'ref':'loop-manager/G-001','sha':'candidate','repo':{'full_name':'owner/repo'}},
+              'base':{'sha':'base'},'body':metadata('implementation','R-001',['G-001'])}
+        self.github.pulls.return_value=[item]
+        self.github.pull.return_value=item
+        self.github.api.return_value=[{'author_association':'OWNER',
+            'body':'<!-- loop-manager:note '+'a'*32+' candidate USER_DECISION -->\n사용자 선택 필요'}]
+        self.assertEqual(self.coordinator.run(),[])
+        self.github.set_draft.assert_called_once_with(item,True)
+        self.assertEqual(self.store.plan('owner/repo','G-001')['status'],'BLOCKED')
+        self.coordinator.agent.call.assert_not_called()
+        self.repository.prepare.assert_not_called()
 
     def test_reviewer_outage_keeps_verified_candidate_then_retries_review_only(self):
         self.repository.snapshot.return_value=catalog('base',[requirement(),plan(),plan('G-002',draft=True)])

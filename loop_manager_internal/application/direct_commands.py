@@ -18,6 +18,11 @@ def build_parser():
     commands = parser.add_subparsers(dest='command',required=True)
     commands.add_parser('init',help='신규 WAL DB 초기화')
     commands.add_parser('list',help='등록 프로젝트 조회')
+    for name in ('owners','takeover'):
+        item = commands.add_parser(name,help='원격 담당 환경 조회 또는 중지한 환경의 역할 인수')
+        item.add_argument('repository')
+        if name=='takeover':
+            item.add_argument('--expect',required=True,help='owners에서 확인한 revision')
     add = commands.add_parser('add',help='프로젝트 등록 요청')
     add.add_argument('repository',help='로컬 Git 저장소')
     add.add_argument('--base',help='원격 base 브랜치')
@@ -98,15 +103,15 @@ def register(store,args):
     return {'request_id':store.register(repo,path,remote,base,args.provider),'result':'등록 요청 접수'}
 
 
-def manual_start(store, state_dir, item):
+def manual_start(store, state_dir, item, mode='all'):
     import hashlib
     from loop_manager_internal.runtime.process_lock import process_lock
     key = hashlib.sha256((item['repo']+'\0'+item['plan_id']).encode()).hexdigest()[:24]
     with process_lock(Path(state_dir),name=f'manual-{key}.lock'):
-        return _manual_start(store,state_dir,item)
+        return _manual_start(store,state_dir,item,mode)
 
 
-def _manual_start(store, state_dir, item):
+def _manual_start(store, state_dir, item,mode):
     repo,identity = item['repo'],item['plan_id']
     if store.paused(repo):
         raise StateError('일시중지 상태입니다. 수동 준비를 시작하려면 resume을 실행하세요.')
@@ -114,6 +119,8 @@ def _manual_start(store, state_dir, item):
     if not registered['enabled']:
         raise StateError('등록이 해제된 프로젝트는 수동 준비할 수 없습니다.')
     repository = Repository(registered,state_dir,store)
+    repository.refresh()
+    repository.register_roles(mode)
     if not store.rows('SELECT 1 FROM exec_plans WHERE repo=? AND plan_id=?',(repo,identity)):
         with repository.observation():
             synchronize(store,repo,repository.snapshot(repository.refresh()))
@@ -165,6 +172,9 @@ def _manual_start(store, state_dir, item):
 
 
 def execute(args,store,state_dir):
+    mode = getattr(args,'mode','all')
+    if mode=='planner' and args.command in ('manual','unblock'):
+        raise StateError('수동 작업과 unblock은 구현 담당 환경에서만 가능합니다.')
     if args.command=='init':
         store.initialize()
         return {'result':'신규 WAL DB 준비 완료','database':str(store.path)}
@@ -172,7 +182,22 @@ def execute(args,store,state_dir):
         return register(store,args)
     reference = getattr(args,'repository',None)
     repo = project(store,reference)['repo'] if reference else None
-    if args.command in ('list','status','usage','logs'):
+    if args.command in ('owners','takeover'):
+        from loop_manager_internal.git.ownership import Ownership
+        from loop_manager_internal.runtime.process_lock import process_lock
+        repository = Repository(project(store,repo),state_dir,store)
+        repository.refresh()
+        ownership = Ownership(repository,mode)
+        if args.command=='takeover':
+            if not args.expect:
+                raise StateError('인수할 revision이 필요합니다.')
+            with process_lock(state_dir):
+                ownership.check(takeover=args.expect)
+        revision,owners = ownership.read()
+        return dict(mode=mode,environment=ownership.owner,revision=revision,owners=owners)
+    if args.command=='status':
+        return dict(mode=mode,**query(store,'status',repo))
+    if args.command in ('list','usage','logs'):
         return query(store,args.command,repo)
     if args.command in ('pause','resume'):
         store.pause(repo or '*',args.command=='pause')
@@ -194,7 +219,7 @@ def execute(args,store,state_dir):
         return {'request_id':store.request(repo,args.plan_id,'unblock'),'result':'차단 재평가 요청 접수'}
     if args.command=='manual':
         if args.manual_command=='start':
-            return manual_start(store,state_dir,{'repo':repo,'plan_id':args.plan_id})
+            return manual_start(store,state_dir,{'repo':repo,'plan_id':args.plan_id},mode)
         return {'request_id':store.request(repo,args.plan_id,'manual_complete'),'result':'수동 제출 요청 접수'}
     raise ValueError('실행 명령은 Coordinator가 담당합니다.')
 

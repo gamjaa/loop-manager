@@ -71,6 +71,17 @@ class Repository:
         self.store = store
         self.identity = hashlib.sha256(self.repo.encode()).hexdigest()[:20]
         self.mirror = self.state_dir/'repositories'/f'{self.identity}.git'
+        self.ownership = None
+
+    def register_roles(self,mode):
+        from loop_manager_internal.git.ownership import Ownership
+        if self.ownership is None:
+            self.ownership = Ownership(self,mode)
+        self.ownership.check(register=True)
+
+    def check_owner(self):
+        if self.ownership:
+            self.ownership.check()
 
     def git(self, *args, cwd=None, check=True):
         return command(['git','-c','core.quotepath=false',*args],cwd=cwd or self.mirror,check=check).stdout.strip()
@@ -103,7 +114,7 @@ class Repository:
                 content = command(['git','show',f'{revision}:{path}'],cwd=self.mirror).stdout
                 documents.append(Document(path,oid,content))
         result=catalog(revision,documents)
-        paths={source for item in result.plans.values() for source in item['sources']
+        paths={source for item in (*result.plans.values(),*result.archived_plans.values()) for source in item['sources']
                if source.startswith('docs/requirements/') and source not in result.document_oids}
         for path in paths:
             previous=self.git('log','-1','--format=%H','--diff-filter=AM',revision,'--',path)
@@ -156,7 +167,8 @@ class Repository:
             on_reserved(path)
         command(['git','clone','--no-checkout','--no-hardlinks','--',self.remote,str(path)])
         if remote_head:
-            self.git('checkout','--no-overwrite-ignore','-b',branch,f'origin/{branch}',cwd=path)
+            # 새 clone에는 기본 브랜치가 이미 존재할 수 있다. 기존 작업 폴더는 위에서 반환한다.
+            self.git('checkout','--no-overwrite-ignore','-B',branch,f'origin/{branch}',cwd=path)
         else:
             self.git('checkout','--no-overwrite-ignore','-b',branch,f'origin/{self.base}',cwd=path)
         for name,value in (('user.name','Loop Manager'),('user.email','loop-manager@users.noreply.github.com')):
@@ -179,6 +191,31 @@ class Repository:
 
     def dirty(self,path):
         return bool(self.git('status','--porcelain','--untracked-files=all',cwd=path))
+
+    def archive_only(self,old,new,*,cwd=None):
+        changes=self.git('diff','--name-status','-z','--find-renames=100%',old,new,cwd=cwd)
+        fields=iter(changes.rstrip('\0').split('\0') if changes else [])
+        for operation in fields:
+            if operation!='R100':
+                return False
+            before,after=next(fields),next(fields)
+            if not re.fullmatch(r'docs/(plans|requirements)/[^/]+\.md',before):
+                return False
+            if after!=before.rsplit('/',1)[0]+'/archive/'+before.rsplit('/',1)[1]:
+                return False
+        return True
+
+    def needs_base(self,path,revision):
+        ref=f'origin/{self.base}'
+        if self.git('rev-parse',ref,cwd=path)!=revision:
+            self.git('fetch','origin',self.base,cwd=path)
+            if self.git('rev-parse',ref,cwd=path)!=revision:
+                raise GitError('base가 다시 변경되어 다음 관측에서 확인합니다.')
+        ancestor=self.git('merge-base','HEAD',revision,cwd=path)
+        return ancestor!=revision and not self.archive_only(ancestor,revision,cwd=path)
+
+    def empty_candidate(self,path,revision):
+        return self.archive_only('HEAD',revision,cwd=path)
 
     def merge(self,path,branch,target):
         self.validate_workspace(path,branch)
@@ -206,6 +243,7 @@ class Repository:
         return self.head(path)
 
     def publish(self,path,branch,*,published=False):
+        self.check_owner()
         self.validate_workspace(path,branch)
         if self.dirty(path):
             raise GitError('미커밋 작업을 게시 성공으로 처리할 수 없습니다.')
@@ -221,9 +259,12 @@ class Repository:
             if remote:
                 self.git('fetch','origin',f'refs/heads/{branch}:refs/remotes/origin/{branch}',cwd=path)
                 if command(['git','merge-base','--is-ancestor',remote,candidate],cwd=path,check=False).returncode:
+                    if branch==self.base:
+                        raise GitError('base가 전진했습니다. 보관 대상만 다시 확인합니다.')
                     self.merge(path,branch,f'origin/{branch}')
                     # Merge가 후보를 바꾸면 이전 Verify·Review를 재사용할 수 없다.
                     raise GitError('원격 사용자 변경을 Merge했습니다. 변경된 후보를 다시 검증합니다.')
+            self.check_owner()
             command(['git','push','origin',f'HEAD:refs/heads/{branch}'],cwd=path)
         if self.remote_head(branch) != candidate:
             raise GitError('원격 게시 결과가 아직 일치하지 않습니다.')
@@ -339,8 +380,11 @@ def managed_body(existing, content):
 class GitHub:
     def __init__(self, repo):
         self.repo = repo
+        self.check_owner = None
 
     def api(self,path,*,method='GET',payload=None):
+        if method!='GET' and self.check_owner:
+            self.check_owner()
         argv = ['gh','api',path,'--method',method]
         if payload is not None:
             argv += ['--input','-']

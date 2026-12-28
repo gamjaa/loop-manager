@@ -44,6 +44,8 @@ def launch(args,root,store,state,configuration):
                     seen.add(revision)
                     with process_lock(state,name=f'runtime-{revision}.lock'):
                         runtime=revision_runtime.prepare(repository,state,revision)
+                        if getattr(args,'mode','all')!='all' and not (runtime/'loop_manager_internal/git/ownership.py').is_file():
+                            raise RuntimeError('선택한 runtime이 역할 분리를 지원하지 않습니다.')
                         # manual과 run은 같은 버전을 동시에 사용하므로 준비 잠금과 사용 기간을 분리한다.
                         usage=state/f'using-{revision}-{token}'
                         usage.touch(exist_ok=False)

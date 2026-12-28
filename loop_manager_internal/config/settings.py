@@ -3,14 +3,22 @@ import configparser
 from pathlib import Path
 
 
+def execution_mode(values):
+    mode = values.get('loop','mode',fallback='all').strip()
+    if mode not in ('all','planner','executor'):
+        raise ValueError('mode는 all, planner, executor 중 하나여야 합니다.')
+    return mode
+
+
 class Settings:
     def __init__(self,path):
         self.path = Path(path)
         self.values = configparser.ConfigParser(interpolation=None)
         if not self.values.read(self.path,encoding='utf-8'):
             raise ValueError(f'설정 파일을 읽을 수 없습니다: {self.path}')
+        self.mode = execution_mode(self.values)
         self.max_ai = self.values.getint('loop','max_workers')
-        self.verify_timeout = self.values.getint('loop','verify_timeout_seconds')
+        self.verify_timeout = 600 if self.mode=='planner' else self.values.getint('loop','verify_timeout_seconds')
         self.agent_timeout = 3600
         if self.max_ai<1 or self.verify_timeout<1:
             raise ValueError('AI 한도와 Verify timeout은 양수여야 합니다.')

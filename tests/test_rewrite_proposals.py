@@ -50,6 +50,48 @@ class ProposalTests(unittest.TestCase):
         self.agent=Mock()
         self.agent.call.return_value=Mock(kind='SUCCESS',decision={'result':'PLANNED','evidence':'전체 미충족 범위 평가'})
 
+    def test_merged_validation_summary_requires_matching_head_and_no_shared_database(self):
+        doc=plan(path='docs/plans/archive/[G-001] 작업.md')
+        snapshot=catalog('base',[requirement(),doc])
+        synchronize(self.store,'owner/repo',snapshot)
+        item=pull(merged=True)
+        item['head']['ref']='loop-manager/G-001'
+        item['body']=metadata('implementation','R-001',['G-001'],validated_head='candidate')
+        self.github.pulls.return_value=[item]
+        observe_pulls(self.store,self.repository,self.github)
+        self.assertEqual(self.store.plan('owner/repo','G-001')['status'],'MERGED')
+        self.assertFalse(self.store.rows('SELECT * FROM validation_receipts'))
+        self.agent.call.return_value.decision={'result':'UNRESOLVED','evidence':'사용자 판단 필요'}
+        (self.workspace/plan().path).unlink()
+        proposal(self.store,self.repository,self.github,self.agent,snapshot,'R-001','final_acceptance')
+        self.assertIn('"verify":"PASS"',self.agent.call.call_args.args[4])
+        item['head']['sha']='edited'
+        observe_pulls(self.store,self.repository,self.github)
+        self.assertEqual(self.store.rows('SELECT input_revision FROM managed_prs')[0]['input_revision'],'')
+
+    def test_outgoing_note_is_scoped_deduplicated_and_does_not_authorize_a_decision(self):
+        from loop_manager_internal.planning import feedback
+        item=pull()
+        item['base']['ref']='main'
+        self.github.repo='owner/repo'
+        self.github.pull.return_value=item
+        record_pull(self.store,'owner/repo',item,{'kind':'planning','primary_requirement_id':'R-001','plan_ids':['G-001']})
+        self.agent.call.return_value.decision={'result':'PASS','evidence':'ok','feedback':{
+            'kind':'USER_DECISION','message':'정책을 확인하세요.','basis':'AC-1','pr':1}}
+        notes=[]
+        def api(path,method='GET',payload=None):
+            if method=='POST':
+                notes.append(dict(payload,author_association='OWNER'))
+            return notes
+        self.github.api.side_effect=api
+        for _ in range(2):
+            result=feedback.call(self.store,self.github,self.agent,self.repository.project,'G-001','reviewer',self.workspace,'prompt')
+            self.assertEqual(result.decision['result'],'USER_DECISION')
+        self.assertEqual(len(notes),1)
+        self.assertIn('정책',notes[0]['body'])
+        self.assertIsNotNone(feedback.receive(self.store,self.github,item,'R-001'))
+        self.assertIsNone(feedback.receive(self.store,self.github,item,'R-001'))
+
     def test_one_draft_pr_contains_questions_and_commits_planning_revision_after_observation(self):
         self.assertTrue(proposal(self.store,self.repository,self.github,self.agent,self.snapshot,'R-001','requirement_changed'))
         self.assertEqual(self.github.ensure_pull.call_count,1)
@@ -146,6 +188,7 @@ class ProposalTests(unittest.TestCase):
         (self.workspace/added.path).write_text(added.text,encoding='utf-8')
         self.repository.snapshot.return_value=self.snapshot
         self.github.ensure_pull.return_value=pull(number=2,plan_ids=['G-002'])
+        self.github.ensure_pull.return_value['draft']=False
         self.assertTrue(proposal(self.store,self.repository,self.github,self.agent,self.snapshot,'R-001','final_acceptance'))
         self.assertIn('-after-1',self.repository.prepare.call_args.args[0])
         self.assertEqual(json.loads(self.store.rows('SELECT plan_ids FROM managed_prs WHERE pr_number=2')[0]['plan_ids']),['G-002'])

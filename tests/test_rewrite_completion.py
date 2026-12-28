@@ -61,12 +61,12 @@ class CompletionTests(unittest.TestCase):
                 kwargs['on_reserved'](path)
                 return path
             repository.prepare.side_effect=prepare
-            repository.git.side_effect=lambda *args,**kwargs:'user-code.py' if args[0]=='diff' else ''
+            repository.git.side_effect=lambda *args,**kwargs:'user-code.py' if args[0]=='diff' else 'base' if args[0] in ('rev-parse','merge-base') else ''
             with self.assertRaisesRegex(GitError,'사용자 변경'):
                 archive(store,repository,'plan','G-001',source)
             repository.publish.assert_not_called()
             self.assertTrue(file.exists())
-            repository.git.side_effect=lambda *args,**kwargs:source.oid if args[0]=='hash-object' else ''
+            repository.git.side_effect=lambda *args,**kwargs:source.oid if args[0]=='hash-object' else 'base' if args[0] in ('rev-parse','merge-base') else ''
             def push(*args,**kwargs):
                 archived=plan(path='docs/plans/archive/'+Path(source.path).name)
                 repository.snapshot.return_value=catalog('after-push',[requirement(),archived])

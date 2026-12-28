@@ -50,7 +50,7 @@ def archive(store,repository,kind,identity,source,expected_revision=None):
         return
     if identity not in active or active[identity]['document'].oid!=source.oid:
         raise GitError('Archive 직전 원격 문서가 바뀌었습니다. 완료 근거를 다시 확인합니다.')
-    if expected_revision and revision!=expected_revision:
+    if expected_revision and revision!=expected_revision and not repository.archive_only(expected_revision,revision):
         with store.transaction() as db:
             db.execute("UPDATE requirement_states SET judgment='REPLAN' WHERE repo=? AND requirement_id=?",(repo,identity))
         raise GitError('Requirement 완료 판단 뒤 base가 바뀌었습니다. 최신 AC를 다시 평가합니다.')
@@ -62,10 +62,16 @@ def archive(store,repository,kind,identity,source,expected_revision=None):
     source_path = Path(path)/source.path
     destination = source_path.parent/'archive'/source_path.name
     allowed = {source.path,destination.relative_to(path).as_posix()}
-    changed = set(repository.git('diff','--name-only','-z',f'origin/{repository.base}',cwd=path).split('\0'))-{''}
+    remote=f'origin/{repository.base}'
+    if repository.git('rev-parse',remote,cwd=path)!=revision:
+        raise GitError('보관 준비 중 base가 전진했습니다. 다음 관측에서 다시 확인합니다.')
+    ancestor=repository.git('merge-base','HEAD',remote,cwd=path)
+    changed = set(repository.git('diff','--name-only','-z','--no-renames',ancestor,cwd=path).split('\0'))-{''}
     changed.update(name for name in repository.git('ls-files','--others','--exclude-standard','-z',cwd=path).split('\0') if name)
     if changed-allowed:
         raise GitError('Archive 공간에 별도 사용자 변경이 있습니다. 게시하지 않고 보존합니다.')
+    if ancestor and ancestor!=revision:
+        repository.merge(path,repository.base,revision)
     if not source_path.exists():
         if not destination.is_file():
             raise GitError('Archive 원본과 목적지를 확인할 수 없습니다.')
@@ -100,6 +106,8 @@ def final_usage(store,github,repo,scope,kind):
 
 
 def sessions(store,state_dir,repo,scope):
+    with store.transaction() as db:
+        db.execute("DELETE FROM external_jobs WHERE repo=? AND kind='note' AND target=?",(repo,scope))
     calls = store.rows('SELECT provider,session_id,invocation_id FROM agent_calls WHERE repo=? AND scope=?',(repo,scope))
     for call in calls:
         session = call['session_id']
@@ -122,9 +130,20 @@ def sessions(store,state_dir,repo,scope):
         db.execute("DELETE FROM external_jobs WHERE repo=? AND kind='context' AND target=?",(repo,scope))
 
 
-def complete(store,repository,github,snapshot):
+def complete(store,repository,github,snapshot,*,mode='all'):
     repo = repository.repo
     failures = []
+    if mode!='planner':
+        finish_plans(store,repository,github,snapshot,failures)
+    if mode!='executor':
+        finish_requirements(store,repository,github,snapshot,failures)
+    for job in store.rows("SELECT * FROM external_jobs WHERE repo=? AND kind='cleanup'",(repo,)):
+        repository.defer_cleanup(job['remote_result'],job['target'])
+    return failures
+
+
+def finish_plans(store,repository,github,snapshot,failures):
+    repo=repository.repo
     for plan in store.rows("SELECT p.*,r.worktree,r.candidate_sha FROM exec_plans p JOIN exec_plan_runs r USING(repo,plan_id) "
                             "WHERE repo=? AND status IN ('MERGED','CANCELLED')",(repo,)):
         identity = plan['plan_id']
@@ -176,6 +195,10 @@ def complete(store,repository,github,snapshot):
                     db.execute('DELETE FROM validation_receipts WHERE repo=? AND plan_id=?',(repo,identity))
         except (OSError,RuntimeError,ValueError) as error:
             failures.append(f'{identity} 후속 정리: {error}')
+
+
+def finish_requirements(store,repository,github,snapshot,failures):
+    repo=repository.repo
     for row in store.rows("SELECT * FROM requirement_states WHERE repo=? AND judgment='SATISFIED'",(repo,)):
         identity = row['requirement_id']
         try:
@@ -234,6 +257,3 @@ def complete(store,repository,github,snapshot):
                     db.execute('UPDATE requirement_states SET evidence=NULL WHERE repo=? AND requirement_id=?',(repo,identity))
             except (OSError,RuntimeError,ValueError) as error:
                 failures.append(f'{identity} 철회 후 정리: {error}')
-    for job in store.rows("SELECT * FROM external_jobs WHERE repo=? AND kind='cleanup'",(repo,)):
-        repository.defer_cleanup(job['remote_result'],job['target'])
-    return failures

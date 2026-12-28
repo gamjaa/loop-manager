@@ -1,5 +1,7 @@
 ; 실제 config는 커밋하지 않는다. 선택 Provider의 모델과 역할을 명시한다.
 [loop]
+; all (기본값), planner, executor
+mode = all
 ; Planner·Worker·Reviewer 공통 AI 한도. 프로젝트 Worker 1, 전역 Verify 1은 고정이다.
 max_workers = 3
 verify_timeout_seconds = 600

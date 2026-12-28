@@ -12,8 +12,9 @@ Windows는 Python 3.13 이상과 PowerShell 7을 사용한다. Agent는 Provider
 
 | 항목 | 의미 |
 |---|---|
-| `[loop] max_workers` | 전체 프로젝트 Planner·Worker·Reviewer 공통 AI 한도, 양수 |
-| `verify_timeout_seconds` | 필수 Verify 실제 실행 제한, 양수 초. 자원 대기 제외 |
+| `[loop] mode` | `all`(기본), `planner`, `executor` 중 하나. 해당 상태 경로의 전체 프로젝트에 적용 |
+| `[loop] max_workers` | 이 환경의 전체 프로젝트 Planner·Worker·Reviewer 공통 AI 한도, 양수 |
+| `verify_timeout_seconds` | 구현·통합 환경의 필수 Verify 실행 제한, 양수 초. 자원 대기 제외 |
 | `[provider.models]` | 모델 별칭과 실제 모델 이름 |
 | `[provider.roles] planner`, `reviewer` | `모델별칭,effort` |
 | `[provider.worker] level1`–`level6` | complexity low/medium/high의 1/3/5에 critical risk일 때만 1을 더해 선택 |
@@ -71,6 +72,27 @@ python loop_manager.py --state-dir /path/to/new-state status
 Bootstrap은 자신의 등록 원격 base, 등록이 없으면 origin 기본 브랜치의 SHA를 선택한다. `runtimes/<SHA>`의 저장소·HEAD·진입부 계약·Python 구문을 확인한 뒤 child를 실행한다. 초기 전환은 새 구현을 원격 base에 먼저 반영한다. 사용자 checkout의 미게시 수정은 실행 코드가 아니다.
 
 새 단계 경계에서 실행 코드·스크립트·의존성·역할 지침의 실질적 변경이 확인되면 신규 배정을 멈춘다. 진행 호출은 강제 종료하지 않고 반환·Checkpoint 저장 후 인계한다. 문서 전용·SHA 전용 변화와 사용자 PR Merge 대기를 갱신 조건으로 삼지 않는다.
+
+## 역할 설정과 인수
+
+각 서버에 같은 역할 분리 지원 버전을 설치하고 별도 설정·상태 경로로 같은 프로젝트와 base를 등록한다. 자동으로 선택되는 원격 Manager runtime에도 이 버전이 있어야 한다. 이전 버전의 스케줄러는 먼저 중지한다. 같은 서버의 CLI와 스케줄러에는 같은 `--config`와 `--state-dir`을 사용한다.
+
+| 환경 | [loop] 설정 예시 | 준비 사항 |
+|---|---|---|
+| 계획 | `mode = planner`, `max_workers = 1` | Planner 모델. 프로젝트 빌드·Verify 도구 생략 가능 |
+| 구현 | `mode = executor`, `max_workers = 2` | Worker·Reviewer 모델, 프로젝트 빌드·Verify 환경 |
+| 통합 | `mode = all` 또는 생략 | 양쪽 준비 사항 모두 |
+
+첫 실행에서 비어 있는 담당 역할을 등록한다. 전용 `loop-manager/owners/` 브랜치 생성·갱신 권한이 필요하다. 이 브랜치는 Merge하거나 삭제하지 않는다. 역할이 이미 등록돼 있으면 자동으로 빼앗지 않는다. `owners`는 원격 기록과 이 환경의 ID를 출력한다. 상태 디렉터리를 옮기거나 호스트를 변경할 때도 담당 환경을 확인한다.
+
+1. 이전 담당 환경의 스케줄러와 실행을 중지하고 미게시 변경을 보존한다. 다른 역할만 맡은 서버는 계속 실행해도 된다.
+2. 인수할 서버에서 원하는 모드를 설정하고 `python loop_manager.py owners owner/repo`로 현재 `revision`과 담당자를 확인한다.
+3. `python loop_manager.py takeover owner/repo --expect <revision>`으로 설정한 역할만 인수한다. `all`은 두 역할을 함께 인수한다. 값이 바뀌면 다시 확인한다.
+4. `owners`에서 담당자를 확인한 뒤 스케줄러를 시작한다. 통합에서 분리할 때 기존 서버가 한 역할을 계속 맡는다면 그 서버의 모드도 변경한다.
+
+`status`는 모드와 로컬 관측 상태를 보여준다. 상대 환경의 실행 중 단계와 실패 원인은 해당 서버에서 조회한다. `pause`와 `resume`은 로컬 범위다. `manual start`, `manual complete`, `unblock`은 구현 담당 환경에서 사용한다. 일반 개발에는 이 명령이 필요 없다. 일반 브랜치에는 예약된 `loop-manager/` 접두어를 사용하지 않는다.
+
+관리 PR의 `CORRECTION`은 근거를 확인해 교정하고 `SUGGESTION`은 선택적으로 검토한다. `USER_DECISION`은 사용자가 명세 또는 Draft Decision에 결정을 반영한다. 차단된 G에는 필요시 `unblock`을 사용한다. 일반 댓글이나 AI 합의로 승인하지 않는다.
 
 ## 상태 보존과 환경 인수
 

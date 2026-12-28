@@ -23,6 +23,15 @@ def main(argv=None, *, root=None):
     store=Store(state/'loop-manager.db')
     configuration=Path(args.config).expanduser().resolve() if args.config else root/'config/config.ini'
     try:
+        if args.command in ('run','status','manual','unblock','owners','takeover'):
+            from loop_manager_internal.config.settings import execution_mode
+            values=configparser.ConfigParser(interpolation=None)
+            if configuration.exists():
+                with configuration.open(encoding='utf-8') as stream:
+                    values.read_file(stream)
+            args.mode=execution_mode(values)
+            if args.mode=='planner' and args.command in ('manual','unblock'):
+                raise StateError('수동 작업과 unblock은 구현 담당 환경에서만 가능합니다.')
         if args.command=='run' or args.command=='manual' and args.manual_command=='start':
             from loop_manager_internal.runtime import launcher
             if args.runtime_child:
@@ -43,7 +52,7 @@ def main(argv=None, *, root=None):
                     return 0
             execution_path.apply_execution_path(root)
             return launcher.launch(args,root,store,state,configuration)
-        if args.command=='add':
+        if args.command in ('add','owners','takeover'):
             execution_path.apply_execution_path(root)
         direct_commands.output(direct_commands.execute(args,store,state),store)
         return 0

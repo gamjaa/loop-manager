@@ -83,6 +83,71 @@ class GitBoundaryTests(unittest.TestCase):
 
 
 class GitPreservationTests(unittest.TestCase):
+    def test_independent_owners_takeover_and_concurrent_archive(self):
+        from loop_manager_internal.git.ownership import Ownership
+        from loop_manager_internal.application.completion import archive
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            source=root/'pc'
+            command(['git','init','--initial-branch=main',str(source)])
+            def commit(message):
+                command(['git','add','.'],cwd=source)
+                command(['git','-c','user.name=PC','-c','user.email=pc@example.com','commit','-m',message],cwd=source)
+            for doc in (requirement(),plan()):
+                path=source/doc.path
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_text(doc.text,encoding='utf-8')
+            commit('base')
+            remote=root/'remote.git'
+            command(['git','clone','--bare',str(source),str(remote)])
+            project=dict(repo='owner/repo',remote_url=str(remote),base_branch='main')
+            def environment(name):
+                store=Store(root/name/'loop-manager.db')
+                store.initialize()
+                store.register('owner/repo',source,str(remote),'main','codex')
+                repo=Repository(project,root/name,store)
+                repo.refresh()
+                return repo
+            planner,executor=environment('planner'),environment('executor')
+            planner.register_roles('planner')
+            old=planner.ownership.revision
+            executor.register_roles('executor')
+            other=environment('other')
+            with self.assertRaises(GitError):
+                other.register_roles('all')
+            replacement=Ownership(other,'planner')
+            with self.assertRaises(GitError):
+                replacement.check(takeover=old)
+            planner.check_owner()
+            original=planner.refresh()
+            work=executor.prepare('loop-manager/G-002')
+            (source/'personal.py').write_text('x=1\n',encoding='utf-8')
+            commit('independent change')
+            command(['git','push',str(remote),'main'],cwd=source)
+            revision=planner.refresh()
+            self.assertTrue(executor.needs_base(work,revision))
+            executor.merge(work,'loop-manager/G-002',revision)
+            self.assertTrue(executor.empty_candidate(work,revision))
+            self.assertFalse(planner.archive_only(original,revision))
+            docs=planner.snapshot(revision)
+            def finish_plan(*args,**kwargs):
+                archive(executor.store,executor,'plan','G-001',docs.plans['G-001']['document'])
+                return publish(*args,**kwargs)
+            publish=planner.publish
+            with patch.object(planner,'publish',side_effect=finish_plan), self.assertRaisesRegex(GitError,'전진'):
+                archive(planner.store,planner,'requirement','R-001',docs.requirements['R-001']['document'],revision)
+            self.assertFalse(executor.needs_base(work,planner.refresh()))
+            archive(planner.store,planner,'requirement','R-001',docs.requirements['R-001']['document'],revision)
+            latest=planner.refresh()
+            snapshot=planner.snapshot(latest)
+            self.assertIn('R-001',snapshot.archived_requirements)
+            self.assertIn('G-001',snapshot.archived_plans)
+            self.assertEqual(planner.git('show',latest+':personal.py'),'x=1')
+            replacement.check(takeover=planner.ownership.revision)
+            with self.assertRaises(GitError):
+                planner.check_owner()
+            executor.check_owner()
+
     def test_isolated_merge_checkpoint_restart_and_unpublished_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

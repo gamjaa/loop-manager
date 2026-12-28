@@ -2,7 +2,9 @@
 
 Requirement에서 계획 PR을 제안하고, base에 확정된 ExecPlan을 Worker → 필수 Verify → Reviewer → 구현 PR로 처리한다. 최종 Merge와 중요한 제품 결정은 사용자가 맡는다. 외부 스케줄러에서 실행하며 SQLite·원격 Git·GitHub로 중단된 작업을 재관측한다.
 
-전체 AI 한도는 `max_workers`, 프로젝트별 Worker는 하나, 전체 Verify는 하나다. 독립 G의 서로 다른 단계는 겹쳐 실행한다. 자동 유지보수 작업은 생성하지 않는다.
+환경별 AI 한도는 `max_workers`, 프로젝트별 Worker는 하나, 환경별 Verify는 하나다. 독립 G의 서로 다른 단계는 겹쳐 실행한다. 자동 유지보수 작업은 생성하지 않는다.
+
+한 환경에서 통합 실행하거나 계획 서버(`mode = planner`)와 구현·검증 서버(`mode = executor`)로 분리할 수 있다. [역할 설정과 인수](docs/OPERATIONS.md#역할-설정과-인수)를 참고한다. 개인 개발은 작업 문서와 Manager 등록 없이도 가능하다.
 
 ## 설치
 

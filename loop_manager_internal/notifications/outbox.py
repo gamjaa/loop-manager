@@ -17,13 +17,15 @@ def telegram(token,chat_id,message,silent):
         raise RuntimeError('Telegram이 전송 성공을 확인하지 않았습니다.')
 
 
-def deliver(store,settings,*,transport=telegram):
+def deliver(store,settings,*,transport=telegram,allowed=None):
     if not settings.telegram_token:
         with store.transaction() as db:
             db.execute("UPDATE notification_outbox SET state='CANCELLED',payload=NULL WHERE state='PENDING'")
         return
     for row in store.rows("SELECT * FROM notification_outbox WHERE state='PENDING' "
                           'AND (retry_after IS NULL OR retry_after<=?) ORDER BY rowid',(time.time(),)):
+        if allowed and not allowed(row['repo'],row['scope']):
+            continue
         message = redact_secrets(row['payload'] or '')
         parts,part,units=[],[],0
         for char in message:
