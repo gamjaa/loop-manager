@@ -24,6 +24,8 @@ Windows는 Python 3.13 이상과 PowerShell 7을 사용한다. Agent는 Provider
 
 `config/config.ini.example`을 `config/config.ini`로 복사한다. `--config <절대경로>`로 대체할 수 있다. 설정 파일은 안전한 배정 경계에서 다시 읽는다. 실행 중인 호출의 설정은 소급 변경하지 않는다.
 
+기존 SQLite v2·등록 프로젝트·INI는 그대로 사용한다. `add --provider`는 `codex`(기본)와 `claude`만 받는다. 모델·effort·Fast·제한 시간은 한 배정의 설정을 함께 사용한다. 등록값이나 설정을 바꿔도 진행 중인 호출을 다른 하네스에서 이어 실행하지 않는다.
+
 | 항목 | 의미 |
 |---|---|
 | `[loop] mode` | `all`(기본), `planner`, `executor` 중 하나. 해당 상태 경로의 전체 프로젝트에 적용 |
@@ -72,6 +74,8 @@ python loop_manager.py --state-dir /path/to/new-state status
 준비 오류에도 작업물과 예약을 유지한다. 같은 `manual start` 재실행이나 runtime 재관측으로 이어간다. 미게시 변경이 남아 있으면 원격 제출 성공으로 취급하지 않는다. 다른 G는 독립적으로 진행한다.
 
 ## 차단과 재시작
+
+재점검 또는 문서 차이분만 전달한 호출에서 응답의 세션 ID가 없거나 다르면 `SESSION_LOST`로 처리한다. 다음 호출은 초기 문맥으로 시작하고 재점검 중이던 Worker는 미게시 작업을 보존한 채 새 후보를 만든다. `STALE`은 호출 도중 입력이나 작업 상태가 달라져 판단을 적용하지 않은 경우다. 보고된 사용량은 남는다. 음수나 SQLite 정수 범위를 넘는 토큰 값은 해당 항목만 미확인으로 표시한다. 잘못된 선택적 PR 의견은 무시하고 진단에 의견 원문을 남기지 않는다.
 
 정책 질문, 해결할 수 없는 충돌, 설정 오류 또는 진전 없는 반복 실패가 있으면 해당 G를 BLOCKED로 처리한다. 같은 입력에서 동일한 Verify 실패나 리뷰 지적이 두 번 발생하거나, 같은 잘못된 응답이나 진전 없는 Checkpoint가 반복되면 `status`에서 차단 사유를 확인한다. 원인을 해결한 뒤 `unblock <project> <G-ID>`로 재평가를 요청할 수 있다.
 

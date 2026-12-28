@@ -26,7 +26,8 @@ def build_parser():
     add = commands.add_parser('add',help='프로젝트 등록 요청')
     add.add_argument('repository',help='로컬 Git 저장소')
     add.add_argument('--base',help='원격 base 브랜치')
-    add.add_argument('--provider',choices=('codex','claude'),default='codex')
+    from loop_manager_internal.agents.executors import PROFILES
+    add.add_argument('--provider',choices=tuple(PROFILES),default='codex')
     remove = commands.add_parser('remove',help='등록 해제 요청')
     remove.add_argument('repository')
     for name in ('pause','resume'):

@@ -9,7 +9,9 @@ import threading
 import unittest
 from unittest.mock import Mock,patch
 
-from loop_manager_internal.agents.runner import AgentResult
+from loop_manager_internal.agents.runner import Agent,AgentSuccess,AgentFailure,Recheck
+from loop_manager_internal.agents.executors import PROFILES,Response
+from loop_manager_internal.agents.agent_provider_usage import Usage
 from loop_manager_internal.application.coordinator import Coordinator
 from loop_manager_internal.catalog.observer import catalog,synchronize
 from loop_manager_internal.storage.state import Store
@@ -289,11 +291,11 @@ class CoordinatorTests(unittest.TestCase):
                     self.assertIsNone(kwargs['recheck'])
                     (work/'source.py').write_text('수정된 코드',encoding='utf-8')
                 else:
-                    self.assertEqual(kwargs['recheck'],{'invocation_id':'first','effort':'medium'})
+                    self.assertEqual(kwargs['recheck'],Recheck('first','medium'))
                     self.assertIn('과설계·과구현',prompt)
                     (work/'source.py').write_text('단순화한 코드',encoding='utf-8')
-                return AgentResult('SUCCESS','','session',{'result':'CANDIDATE','evidence':'전체 G 구현','tests':'관련 회귀 통과'},
-                                   {'invocation_id':'first','effort':'medium'})
+                return AgentSuccess({'result':'CANDIDATE','evidence':'전체 G 구현','tests':'관련 회귀 통과'},
+                                   worker_call=Recheck('first','medium'))
             self.assertIn('필수 Verify 통과',prompt)
             return SimpleNamespace(kind='SUCCESS',decision={'result':'PASS','evidence':'독립 검토 통과'})
         self.coordinator.agent.call.side_effect=agent
@@ -333,18 +335,81 @@ class CoordinatorTests(unittest.TestCase):
             agent.call.return_value=decision
             self.assertEqual(coordinator.worker(repo,item,generation,'input')[0],expected)
             self.assertEqual(agent.call.call_args.kwargs['recheck'],recheck)
-        initial={'invocation_id':'initial','effort':'medium'}
-        candidate=AgentResult('SUCCESS','','sid',{'result':'CANDIDATE','evidence':'구현','tests':'통과'},initial)
-        step(AgentResult('SUCCESS','','sid',{'result':'CHECKPOINT','evidence':'중간','tests':'통과'}),'CHECKPOINT')
-        step(AgentResult('SUCCESS','',decision=candidate.decision),'INVALID_OUTPUT')
+        initial=Recheck('initial','medium')
+        candidate=AgentSuccess({'result':'CANDIDATE','evidence':'구현','tests':'통과'},worker_call=initial)
+        step(AgentSuccess({'result':'CHECKPOINT','evidence':'중간','tests':'통과'}),'CHECKPOINT')
+        step(AgentSuccess(decision=candidate.decision),'INVALID_OUTPUT')
         step(candidate,'RECHECK')
-        step(AgentResult('USAGE_LIMIT','한도'),'USAGE_LIMIT',recheck=initial)
-        step(AgentResult('SESSION_LOST','소실'),'SESSION_LOST',recheck=initial)
+        step(AgentFailure('USAGE_LIMIT','한도'),'USAGE_LIMIT',recheck=initial)
+        step(AgentFailure('SESSION_LOST','소실'),'SESSION_LOST',recheck=initial)
         self.repository.commit.assert_called_once()
         step(candidate,'RECHECK')
-        step(AgentResult('SUCCESS','','sid',{'result':'CANDIDATE','evidence':'교정'}),'INVALID_OUTPUT',recheck=initial)
+        step(AgentSuccess({'result':'CANDIDATE','evidence':'교정'}),'INVALID_OUTPUT',recheck=initial)
         step(candidate,'CANDIDATE',recheck=initial)
         step(candidate,'CANDIDATE')
+
+    def test_changed_inputs_before_worker_or_review_acceptance_do_not_consume_feedback(self):
+        repo='owner/repo'
+        root=Path(__file__).resolve().parents[1]
+        agent=Agent(self.store,self.root,root,Settings(root/'config/config.ini.example'))
+        self.coordinator.repositories[repo]=self.repository
+        self.coordinator.github[repo]=self.github
+        self.coordinator.catalogs[repo]=self.snapshot
+        self.coordinator.workspace_definition=Mock(return_value={'complexity':'medium','risk':'low'})
+        self.repository.git.return_value=''
+        self.repository.base='main'
+        for scope,role in [('G-001','worker'),('G-002','reviewer')]:
+            with self.subTest(role=role):
+                item=self.store.plan(repo,scope)
+                item['worktree']=str(self.root)
+                generation=self.store.claim(repo,scope,'READY','WORKING' if role=='worker' else 'REVIEWING','input')
+                with self.store.transaction() as db:
+                    db.execute("INSERT OR REPLACE INTO managed_prs(repo,pr_number,kind,plan_ids,branch,url,head_sha,base_sha,state,draft) "
+                               "VALUES(?,1,'implementation',?,'b','url','head','base','OPEN',0)",(repo,json.dumps([scope])))
+                    db.execute("INSERT INTO external_jobs(job_key,repo,kind,target,expected_input,remote_result) "
+                               "VALUES(?,?,'note',?,'head','hello')",('note:'+scope,repo,scope))
+                    if role=='reviewer':
+                        db.execute("INSERT INTO validation_receipts VALUES(?,?,'verify','input',?,1,'ok')",(repo,scope,generation))
+                def change(*args):
+                    if role=='worker':
+                        self.repository.snapshot.return_value=catalog('next',[requirement(),plan(oid='updated'),plan('G-002')])
+                    else:
+                        self.coordinator.candidate=lambda *_:(None,'changed')
+                    message={'result':'CANDIDATE' if role=='worker' else 'PASS','evidence':'ok','tests':'ok'}
+                    return Response(json.dumps(message),'s',Usage(input_tokens=9))
+                with patch.object(PROFILES['codex'].executor,'execute',side_effect=change):
+                    result=getattr(Coordinator,role)(self.coordinator,repo,item,generation,'input',agent)
+                self.assertEqual(self.store.rows("SELECT state FROM external_jobs WHERE kind='note' AND target=?",(scope,)),
+                                 [{'state':'PENDING'}])
+                self.assertFalse(self.store.rows("SELECT 1 FROM external_jobs WHERE kind='context' AND target=?",(scope,)))
+                self.assertEqual(self.store.rows('SELECT result,input_tokens FROM agent_calls WHERE scope=?',(scope,)),
+                                 [{'result':'STALE','input_tokens':9}])
+                self.assertEqual(result[0] if role=='worker' else result.kind,'STALE')
+
+    def test_cancelled_call_cannot_consume_note_or_publish_feedback(self):
+        from loop_manager_internal.planning import feedback
+        repo='owner/repo'
+        for scope,pending in [('G-001',True),('G-002',False)]:
+            with self.store.transaction() as db:
+                db.execute("INSERT OR REPLACE INTO managed_prs(repo,pr_number,kind,plan_ids,branch,url,head_sha,base_sha,state,draft) "
+                           "VALUES(?,1,?,?,'b','url','head','base','OPEN',0)",
+                           (repo,'implementation' if pending else 'planning',json.dumps([scope])))
+                if pending:
+                    db.execute("INSERT INTO external_jobs(job_key,repo,kind,target,expected_input,remote_result) "
+                               "VALUES('test-note',?,'note',?,'head','hello')",(repo,scope))
+            self.github.pull.return_value={'head':{'sha':'head','ref':'b','repo':{'full_name':repo}},
+                                           'base':{'ref':'main'},'state':'open'}
+            def late(*args,**kwargs):
+                self.store.cancel(repo,scope,'revision','철회')
+                return SimpleNamespace(kind='SUCCESS',decision={'result':'PASS','evidence':'late',
+                    'feedback':{'kind':'SUGGESTION','pr':1,'basis':'AC','message':'검토'}})
+            generation=self.store.claim(repo,scope,'READY','REVIEWING','candidate')
+            self.coordinator.agent.call.side_effect=late
+            feedback.call(self.store,self.github,self.coordinator.agent,self.repository.project,scope,
+                          'reviewer',self.root,'review',generation=generation)
+        self.assertEqual(self.store.rows("SELECT state,remote_result FROM external_jobs WHERE job_key='test-note'"),
+                         [{'state':'PENDING','remote_result':'hello'}])
+        self.assertFalse(any(c.kwargs.get('method')=='POST' for c in self.github.api.call_args_list))
 
     def test_cancelled_generation_cannot_publish_late_worker_result(self):
         def worker(repo,item,*args):

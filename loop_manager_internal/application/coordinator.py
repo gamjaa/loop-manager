@@ -1,11 +1,13 @@
 """단계별 자원 배정과 generation에 결합된 결과 적용."""
 from concurrent.futures import ThreadPoolExecutor,wait,FIRST_COMPLETED
+from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path
 import time
 
-from loop_manager_internal.agents.runner import Agent,instructions
+from loop_manager_internal.agents.executors import PROFILES
+from loop_manager_internal.agents.runner import Agent,Recheck,instructions
 from loop_manager_internal.agents.context import documents
 from loop_manager_internal.catalog.observer import synchronize,planning_targets,parse_plan,Document
 from loop_manager_internal.execution.processes import still_running,VerifyTerminationUncertain
@@ -47,7 +49,8 @@ class Coordinator:
                 self.settings=Settings(self.settings.path)
                 if self.settings.mode!=self.mode:
                     raise StateError('역할 설정이 바뀌었습니다. 실행을 종료한 뒤 인수하세요.')
-                self.agent.settings=self.settings
+                if isinstance(self.agent,Agent):
+                    self.agent=Agent(self.store,self.state_dir,self.root,self.settings)
             self.configuration_hash=current
 
     def boundary(self):
@@ -358,7 +361,7 @@ class Coordinator:
         self.workspace_definition(repo,{**plan,'worktree':str(path)})
         return path
 
-    def worker(self,repo,plan,generation,input_fingerprint):
+    def worker(self,repo,plan,generation,input_fingerprint,agent=None):
         repository = self.repositories[repo]
         snapshot=self.latest_inputs(repo)
         current=self.store.plan(repo,plan['plan_id'])
@@ -370,10 +373,13 @@ class Coordinator:
         jobs=self.store.rows('SELECT state,expected_input,remote_result FROM external_jobs WHERE job_key=?',(key,))
         job=jobs[0] if jobs else None
         binding=packed([current['specification_fingerprint'],plan['worktree']])
-        needs_recheck=not (current['manual_mode'] or current['pr_url'] or (job and job['state']=='OBSERVED'))
+        # 재점검 도입 전에 이미 Verify에 진입한 G의 교정은 제외한다.
+        needs_recheck=not (current['manual_mode'] or current['pr_url'] or (job and job['state']=='OBSERVED')
+                           or self.store.rows('SELECT 1 FROM validation_receipts WHERE repo=? AND plan_id=? LIMIT 1',
+                                              (repo,plan['plan_id'])))
         recheck=None
         if needs_recheck and job and job['expected_input']==binding:
-            recheck=json.loads(job['remote_result'])
+            recheck=Recheck(**json.loads(job['remote_result']))
         prompt = f'선택 G: {plan["plan_id"]}\n현재 base: {snapshot.revision}\n'
         if recheck:
             prompt+=('최초 구현 후보를 재점검하세요. 실제 변경과 호출부를 기준으로 AC 누락, 오류·경계 조건과 회귀를 확인하세요. '
@@ -386,15 +392,22 @@ class Coordinator:
         prompt+='\nWorker 지침의 JSON 형식으로 반환하세요.'
         if plan.get('last_error'):
             prompt+=f'\n이전 교정 근거:\n{plan["last_error"]}'
+        latest=None
+        def check_input():
+            nonlocal latest
+            latest=self.latest_inputs(repo)
+            return (plan['plan_id'] in latest.plans and plan['source_path'] not in latest.errors
+                    and not any(source in latest.errors for source in json.loads(plan['sources'])))
         with repository.track_generated(plan):
-            result = feedback.call(self.store,self.github[repo],self.agent,repository.project,plan['plan_id'],'worker',plan['worktree'],prompt,
+            result = feedback.call(self.store,self.github[repo],agent or self.agent,repository.project,plan['plan_id'],'worker',plan['worktree'],prompt,
+                                     fingerprint=input_fingerprint,require_session=needs_recheck,check_input=check_input,
                                      documents=documents(snapshot,base_plan,worktree=plan['worktree']),recheck=recheck,
                                      generation=generation,complexity=effective['complexity'],risk=effective['risk'])
-        latest=self.latest_inputs(repo)
+        if latest is None and not check_input():
+            return ('STALE',None,None)
         current = self.store.plan(repo,plan['plan_id'])
         if (current['generation']!=generation or current['input_fingerprint']!=input_fingerprint
-                or current['status']!='WORKING' or plan['source_path'] in latest.errors
-                or any(source in latest.errors for source in json.loads(plan['sources'])) or plan['plan_id'] not in latest.plans):
+                or current['status']!='WORKING'):
             return ('STALE',None,None)
         if result.kind!='SUCCESS':
             if recheck and result.kind=='SESSION_LOST':
@@ -412,16 +425,14 @@ class Coordinator:
         protected=('docs/requirements','docs/plans',*DESIGN_PATHS)
         if repository.git('status','--porcelain','--untracked-files=all','--',*protected,cwd=plan['worktree']):
             return ('BLOCKED','작업 공간에서 확정 명세 변경을 발견했습니다. 게시하지 않고 사용자 확인을 기다립니다.',None)
-        # 재점검 도입 전에 이미 Verify에 진입한 G의 교정은 제외한다.
-        if (needs_recheck and not recheck and outcome['result']=='CANDIDATE'
-                and not self.store.rows('SELECT 1 FROM validation_receipts WHERE repo=? AND plan_id=?',(repo,plan['plan_id']))):
+        if needs_recheck and not recheck and outcome['result']=='CANDIDATE':
             if not result.worker_call:
                 return ('INVALID_OUTPUT','최초 구현 후보의 재점검에 필요한 세션 정보가 없습니다.',None)
             with self.store.transaction() as db:
                 saved=db.execute("INSERT OR REPLACE INTO external_jobs(job_key,repo,kind,target,expected_input,remote_result) "
                                  "SELECT ?,repo,'recheck',plan_id,?,? FROM exec_plan_runs "
                                  "WHERE repo=? AND plan_id=? AND generation=? AND input_fingerprint=?",
-                                 (key,binding,packed(result.worker_call),repo,plan['plan_id'],generation,input_fingerprint))
+                                 (key,binding,packed(asdict(result.worker_call)),repo,plan['plan_id'],generation,input_fingerprint))
             return ('RECHECK' if saved.rowcount else 'STALE',None,None)
         sha = repository.commit(plan['worktree'],plan['branch'],f'{plan["plan_id"]}: {plan["title"]}')
         evidence = outcome['evidence']+'\n'+outcome['tests']
@@ -485,7 +496,7 @@ class Coordinator:
         with self.repositories[repo].track_generated(plan):
             return verify(specification,on_started=started,on_stopped=stopped)
 
-    def reviewer(self,repo,plan,generation,input_fingerprint):
+    def reviewer(self,repo,plan,generation,input_fingerprint,agent=None):
         receipts = self.store.rows("SELECT evidence FROM validation_receipts WHERE repo=? AND plan_id=? AND stage='verify' AND success=1",
                                    (repo,plan['plan_id']))
         if not receipts:
@@ -499,7 +510,13 @@ class Coordinator:
                   '변경·명세·관련 테스트·아래 실제 Verify 근거를 확인하고 전체 Verify를 반복하지 마세요. '
                   '파일을 수정하지 않습니다. 최종 응답은 result(PASS/FAIL/USER_DECISION), evidence의 JSON입니다.\n'
                   f'Verify 근거:\n{receipts[0]["evidence"]}\n변경 파일:\n{changed}\n')
-        return feedback.call(self.store,self.github[repo],self.agent,self.repositories[repo].project,plan['plan_id'],'reviewer',plan['worktree'],prompt,
+        def check_input():
+            latest=self.latest_inputs(repo)
+            if latest.revision!=snapshot.revision and not repository.archive_only(snapshot.revision,latest.revision):
+                return False
+            return self.candidate(repo,plan)[1]==input_fingerprint
+        return feedback.call(self.store,self.github[repo],agent or self.agent,repository.project,plan['plan_id'],'reviewer',plan['worktree'],prompt,
+                               fingerprint=input_fingerprint,check_input=check_input,
                                documents=documents(snapshot,snapshot.plans[plan['plan_id']],worktree=plan['worktree']),
                                review=(repository,snapshot.revision,plan['candidate_sha']),
                                generation=generation)
@@ -691,7 +708,10 @@ class Coordinator:
                     if not can_dispatch or repo not in self.catalogs or self.store.paused(repo):
                         continue
                     snapshot = self.catalogs[repo]
-                    ai_available = busy_ai<self.settings.max_ai and not self.store.provider_waiting(project['provider'])
+                    if self.repositories[repo].project.get('revision')!=project.get('revision'):
+                        continue
+                    profile=PROFILES[project['provider']]
+                    ai_available = busy_ai<self.settings.max_ai and not self.store.provider_waiting(profile.quota_key)
                     if (self.mode!='executor' and ai_available and repo not in external_planners
                             and not any(job[0]=='planner' and job[1]==repo for job in futures.values())):
                         for identity,reason in planning_targets(self.store,repo,snapshot):
@@ -763,7 +783,7 @@ class Coordinator:
                                     continue
                                 path = self.prepare_worker(repo,plan)
                                 plan['worktree']=str(path)
-                                future = pool.submit(self.worker,repo,plan,generation,value)
+                                future = pool.submit(self.worker,repo,plan,generation,value,self.agent)
                                 kind='worker'
                                 busy_ai+=1
                             else:
@@ -822,7 +842,7 @@ class Coordinator:
                                     if generation is None:
                                         continue
                                     self.repositories[repo].check_owner()
-                                    future=pool.submit(self.reviewer,repo,plan,generation,value)
+                                    future=pool.submit(self.reviewer,repo,plan,generation,value,self.agent)
                                     kind='reviewer'
                                     busy_ai+=1
                             job=(kind,repo,identity,generation,value)

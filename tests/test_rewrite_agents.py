@@ -1,4 +1,5 @@
 """Provider mock과 실제 최소 프로세스 종료를 구분한다."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,11 @@ import unittest
 from unittest.mock import Mock,patch
 from types import SimpleNamespace
 
-from loop_manager_internal.agents.runner import Agent,arguments,decode_events,decision,instructions,recheck_effort
+from loop_manager_internal.agents.runner import Agent,decision,instructions,selected_skills
+from loop_manager_internal.agents.executors import PROFILES,Capabilities,Profile,Response
+from loop_manager_internal.agents.agent_provider_usage import Usage
+from loop_manager_internal.verification.guard import check_command
+from loop_manager_internal.catalog.observer import synchronize
 from loop_manager_internal.agents.context import documents,context_input
 from loop_manager_internal.catalog.observer import catalog,Document
 from tests.support.rewrite_fixtures import requirement,plan
@@ -154,7 +159,7 @@ class AgentContractTests(unittest.TestCase):
                 return agent.call(project,'G-001','reviewer',root,'검증',documents={'R':'원본 문서 내용 1234','G':str(len(prompts))})
             with patch.dict(os.environ,{'CODEX_HOME':str(root/'absent')}), \
                  patch('loop_manager_internal.agents.provider_home._owned_directory'), \
-                 patch('loop_manager_internal.agents.runner.run',side_effect=execute):
+                 patch('loop_manager_internal.agents.executors.run',side_effect=execute):
                 self.assertEqual(call().kind,'SUCCESS')
                 self.assertEqual(call().kind,'SUCCESS')
                 self.assertIn('원본 문서 내용 1234',prompts[0])
@@ -169,6 +174,25 @@ class AgentContractTests(unittest.TestCase):
                 self.assertFalse(store.provider_waiting('claude'))
                 with patch('time.time',return_value=10**11):
                     self.assertFalse(store.provider_waiting('codex'))
+
+    def test_delta_response_requires_original_session_and_recovers_with_full_input(self):
+        root=Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            store=Store(Path(directory)/'state.db')
+            store.initialize()
+            store.register('repo',directory,'remote','main','codex')
+            agent=Agent(store,directory,root,Settings(root/'config/config.ini.example'))
+            project={'repo':'repo','provider':'codex'}
+            def review():
+                return agent.call(project,'G-001','reviewer',directory,'review',documents={'R':'전체 입력'})
+            responses=[Response('{"result":"PASS","evidence":"ok"}',sid) for sid in ('a','b','c',None)]
+            with patch.object(PROFILES['codex'].executor,'execute',side_effect=responses) as execute:
+                self.assertEqual(review().kind,'SUCCESS')
+                self.assertEqual(review().kind,'SESSION_LOST')
+                self.assertNotIn('전체 입력',execute.call_args.args[0].prompt)
+                self.assertEqual(review().kind,'SUCCESS')
+                self.assertIn('전체 입력',execute.call_args.args[0].prompt)
+                self.assertEqual(review().kind,'SESSION_LOST')
 
     def test_worker_recheck_pins_successful_session_model_and_reuses_documents(self):
         root=Path(__file__).resolve().parents[1]
@@ -193,7 +217,7 @@ class AgentContractTests(unittest.TestCase):
                                       complexity=complexity,recheck=recheck)
                 with patch.dict(os.environ,{'CODEX_HOME':directory,'CLAUDE_CONFIG_DIR':directory}), \
                      patch('loop_manager_internal.agents.provider_home._owned_directory'), \
-                     patch('loop_manager_internal.agents.runner.run',side_effect=execute) as run_mock:
+                     patch('loop_manager_internal.agents.executors.run',side_effect=execute) as run_mock:
                     first=call().worker_call
                     self.assertEqual(call(first,'high').kind,'SESSION_LOST')
                     settings.values[f'{provider}.worker']['level1']='balanced,high'
@@ -207,11 +231,64 @@ class AgentContractTests(unittest.TestCase):
                     else:
                         self.assertEqual(argv[argv.index('--effort')+1],'medium')
                     self.assertEqual(settings.profile(provider,'worker','low','low')[1],'high')
+                    session=None
+                    self.assertEqual(call(first).kind,'SESSION_LOST')
+                    session='original'
+                    first=call().worker_call
                     session='unexpected'
                     lost=call(first)
                     self.assertEqual(lost.kind,'SESSION_LOST')
-                    self.assertIsNone(lost.session_id)
-                    self.assertIsNone(lost.decision)
+                    self.assertFalse(hasattr(lost,'session_id'))
+                    self.assertFalse(hasattr(lost,'decision'))
+
+    def test_quota_depends_only_on_key_and_missing_capabilities_fail_before_launch(self):
+        root=Path(__file__).resolve().parents[1]
+        for same_harness in (True,False):
+            for shared in (True,False):
+                with self.subTest(same_harness=same_harness,shared=shared),tempfile.TemporaryDirectory() as directory:
+                    store=Store(Path(directory)/'state.db')
+                    store.initialize()
+                    for provider in ('codex','claude'):
+                        store.register(provider,provider,'remote','main',provider)
+                    agent=Agent(store,directory,root,Settings(root/'config/config.ini.example'))
+                    first=Mock(executable='one')
+                    second=first if same_harness else Mock(executable='two')
+                    for executor in (first,second):
+                        executor.capabilities.return_value=Capabilities(frozenset({'reviewer'}),True,False,True)
+                    profiles={'codex':Profile(first,'a','one'),'claude':Profile(second,'b','one' if shared else 'two')}
+                    def call(provider):
+                        return agent.call({'repo':provider,'provider':provider},'G-001','reviewer',directory,'review')
+                    with patch.dict(PROFILES,profiles):
+                        first.execute.return_value=Response('quota',error='USAGE_LIMIT')
+                        self.assertEqual(call('codex').kind,'USAGE_LIMIT')
+                        second.execute.return_value=Response('{"result":"PASS","evidence":"ok"}')
+                        self.assertEqual(call('claude').kind,'USAGE_LIMIT' if shared else 'SUCCESS')
+                        if not shared:
+                            second.capabilities.return_value=Capabilities(frozenset({'reviewer'}),False,False,True)
+                            self.assertEqual(call('claude').kind,'CONFIGURATION')
+                        self.assertEqual(len(store.rows('SELECT * FROM agent_calls')),1 if shared else 2)
+        for profile in PROFILES.values():
+            with self.assertRaises(RuntimeError):
+                check_command([profile.executor.executable],enabled=True)
+
+    def test_cancelled_result_keeps_usage_but_cannot_set_session_context(self):
+        root=Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            store=Store(Path(directory)/'state.db')
+            store.initialize()
+            store.register('repo',directory,'remote','main','codex')
+            synchronize(store,'repo',catalog('base',[requirement(),plan()]))
+            generation=store.claim('repo','G-001','READY','WORKING','input')
+            def cancel(*args):
+                store.cancel('repo','G-001','rev','철회')
+                return Response('{"result":"CANDIDATE","tests":"ok","evidence":"ok"}','late',Usage(input_tokens=12))
+            agent=Agent(store,directory,root,Settings(root/'config/config.ini.example'))
+            with patch.object(PROFILES['codex'].executor,'execute',side_effect=cancel):
+                result=agent.call({'repo':'repo','provider':'codex'},'G-001','worker',directory,'work',
+                                  generation=generation,documents={'G':'plan'})
+            self.assertEqual(result.kind,'STALE')
+            self.assertEqual(store.rows('SELECT input_tokens,result FROM agent_calls'),[{'input_tokens':12,'result':'STALE'}])
+            self.assertFalse(store.rows("SELECT * FROM external_jobs WHERE kind='context'"))
 
     def test_example_models_and_reachable_worker_profiles_are_complete(self):
         root=Path(__file__).resolve().parents[1]
@@ -225,7 +302,7 @@ class AgentContractTests(unittest.TestCase):
                     self.assertTrue(model)
                     self.assertTrue(effort)
             self.assertEqual(settings.profile(provider,'reviewer','low','low')[0],settings.values[f'{provider}.models']['strong'])
-            self.assertEqual([recheck_effort(provider,model,e) for e in ('low','medium','high','xhigh','max')],
+            self.assertEqual([PROFILES[provider].executor.recheck_effort(model,e) for e in ('low','medium','high','xhigh','max')],
                              ['medium','high','xhigh','max','max'])
 
     def test_guidance_shares_runtime_quality_and_limits_ponytail_to_worker(self):
@@ -237,11 +314,22 @@ class AgentContractTests(unittest.TestCase):
             quality=root/'skills/product-design/references/quality.md'
             quality.parent.mkdir(parents=True)
             quality.write_text('runtime 명세 기준',encoding='utf-8')
+            before={}
             for role in ('planner','worker','reviewer'):
                 guidance,digest = instructions(root,role)
+                before[role]=digest
+                selected=list(selected_skills(root,role))
+                self.assertEqual([s.id for s,_,_ in selected],
+                                 ['common','product-design-quality',role]+(['ponytail'] if role=='worker' else []))
+                for _,text,signature in selected:
+                    self.assertEqual(signature,hashlib.sha256(text.encode()).hexdigest())
+                expected=f'지침:common\n\nruntime 명세 기준\n\n지침:{role}'+('\n\n지침:ponytail' if role=='worker' else '')
+                self.assertEqual((guidance,digest),(expected,hashlib.sha256(expected.encode()).hexdigest()))
                 self.assertEqual(guidance.count('runtime 명세 기준'),1)
                 self.assertEqual(guidance.count('지침:ponytail'),1 if role=='worker' else 0)
                 self.assertEqual(len(digest),64)
+            (root/'docs/AGENTS.ponytail.md').write_text('변경',encoding='utf-8')
+            self.assertEqual([role for role in before if before[role]!=instructions(root,role)[1]],['worker'])
             original = instructions(root,'worker')[1]
             quality.write_text('변경된 기준',encoding='utf-8')
             self.assertNotEqual(instructions(root,'worker')[1],original)
@@ -250,13 +338,13 @@ class AgentContractTests(unittest.TestCase):
                 instructions(root,'worker')
 
     def test_provider_role_permissions_and_session_arguments(self):
-        codex = arguments('codex','reviewer','model','high','원본 지침',session_id='session')
+        codex = PROFILES['codex'].executor.arguments('reviewer','model','high','원본 지침',session_id='session')
         self.assertIn('read-only',codex)
         self.assertIn('resume',codex)
-        claude = arguments('claude','worker','model','high','원본 지침')
+        claude = PROFILES['claude'].executor.arguments('worker','model','high','원본 지침')
         self.assertIn('--append-system-prompt',claude)
         self.assertNotIn('--dangerously-skip-permissions',claude)
-        reviewer = arguments('claude','reviewer','model','high','지침')
+        reviewer = PROFILES['claude'].executor.arguments('reviewer','model','high','지침')
         self.assertEqual(reviewer[reviewer.index('--tools')+1],'Read,Glob,Grep')
 
     def test_usage_keeps_provider_cache_meaning_and_missing_unknown(self):
@@ -266,20 +354,28 @@ class AgentContractTests(unittest.TestCase):
                 {'type':'thread.started','thread_id':'session'},
                 {'type':'item.completed','item':{'type':'agent_message','text':'결과'}},
                 {'type':'turn.completed','usage':{'input_tokens':100,'cached_input_tokens':60,'output_tokens':10}})),encoding='utf-8')
-            message,session,usage,error = decode_events('codex',path)
+            message,session,usage,error = PROFILES['codex'].executor.decode_events(path)
             self.assertEqual((message,session,error),('결과','session',False))
             self.assertEqual((usage.input_tokens,usage.cached_input_tokens),(100,60))
             path.write_text(json.dumps({'type':'result','result':'결과','usage':{'input_tokens':40,
                 'cache_read_input_tokens':60,'cache_creation_input_tokens':3}}),encoding='utf-8')
-            usage = decode_events('claude',path)[2]
+            usage = PROFILES['claude'].executor.decode_events(path)[2]
             self.assertEqual((usage.input_tokens,usage.cached_input_tokens,usage.cache_write_input_tokens),(40,60,3))
             self.assertIsNone(usage.output_tokens)
+            for profile,event in [('codex','turn.completed'),('claude','result')]:
+                path.write_text(json.dumps({'type':event,'usage':{'input_tokens':2**63,'output_tokens':7}}),encoding='utf-8')
+                usage=PROFILES[profile].executor.decode_events(path)[2]
+                self.assertEqual((usage.input_tokens,usage.output_tokens,usage.status),(None,7,'invalid'))
 
     def test_structured_decision_requires_role_and_evidence(self):
         self.assertEqual(decision('{"result":"PASS","evidence":"현재 후보 검토"}','reviewer')['result'],'PASS')
         for message in ('PASS','{"result":"CANDIDATE","evidence":"구현"}','{"result":"PASS","evidence":""}'):
             with self.assertRaises(ValueError):
                 decision(message,'reviewer')
+        for role,result in [('worker',{'result':'CANDIDATE'}),('worker',{'result':'CHECKPOINT','tests':' '}),
+                            ('planner',{'result':'PLANNED','reuses':'G-001'})]:
+            with self.assertRaises(ValueError):
+                decision(json.dumps(dict(result,evidence='근거')),role)
 
     def test_agent_invocation_filters_manager_secrets_and_records_unknown_usage(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -288,7 +384,14 @@ class AgentContractTests(unittest.TestCase):
             store.initialize()
             store.register('owner/repo','/project','remote','main','codex')
             settings=SimpleNamespace(profile=lambda *args:('model','high'),fast=lambda *args:False,agent_timeout=30)
+            agent=Agent(store,root/'state',Path(__file__).resolve().parents[1],settings)
+            def swap(*args):
+                agent.settings=SimpleNamespace(fast=lambda *args:True,agent_timeout=90)
+                return 'model','high'
+            settings.profile=swap
             def execute(argv,cwd,timeout,**kwargs):
+                self.assertEqual(timeout,30)
+                self.assertIn('service_tier="default"',argv)
                 environment=kwargs['environment']
                 self.assertNotIn('TELEGRAM_TOKEN',environment)
                 self.assertNotIn('LOOP_MANAGER_SECRET',environment)
@@ -300,8 +403,8 @@ class AgentContractTests(unittest.TestCase):
             with patch.dict(os.environ,{'TELEGRAM_TOKEN':'secret','LOOP_MANAGER_SECRET':'secret',
                              'OPENAI_API_KEY':'provider-key','CODEX_HOME':str(root/'absent-user-home')}), \
                  patch('loop_manager_internal.agents.provider_home._owned_directory'), \
-                 patch('loop_manager_internal.agents.runner.run',side_effect=execute):
-                result=Agent(store,root/'state',Path(__file__).resolve().parents[1],settings).call({'repo':'owner/repo','provider':'codex'},
+                 patch('loop_manager_internal.agents.executors.run',side_effect=execute):
+                result=agent.call({'repo':'owner/repo','provider':'codex'},
                     'G-001','reviewer',root,'현재 후보를 검토하세요.')
             self.assertEqual(result.kind,'SUCCESS')
             call=store.rows('SELECT * FROM agent_calls')[0]
@@ -334,7 +437,7 @@ class AgentContractTests(unittest.TestCase):
 
 class NativeProcessTests(unittest.TestCase):
     def test_auth_copy_fallback_keeps_existing_auth_and_user_source(self):
-        from loop_manager_internal.agents.runner import reuse_auth
+        from loop_manager_internal.agents.agent_profiles import reuse_auth
         with tempfile.TemporaryDirectory() as directory:
             source=Path(directory)/'user-auth.json'
             auth=Path(directory)/'automation-auth.json'

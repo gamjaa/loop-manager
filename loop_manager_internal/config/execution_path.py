@@ -38,9 +38,10 @@ def normalize_path(value: str) -> str:
 def save_execution_path(source: Path) -> None:
     if sys.platform != 'linux':
         return
+    from loop_manager_internal.agents.executors import PROFILES
     value = normalize_path(os.environ.get('PATH', ''))
     if (not value or not shutil.which('git', path=value) or not shutil.which('gh', path=value)
-            or not any(shutil.which(provider, path=value) for provider in ('codex', 'claude'))):
+            or not any(shutil.which(p.executor.executable, path=value) for p in PROFILES.values())):
         raise ManagedConfigError('Git·gh와 Codex 또는 Claude를 찾을 수 있는 터미널에서 setup을 실행하세요.')
     destination = source / 'config/execution-path.txt'
     destination.parent.mkdir(parents=True, exist_ok=True)

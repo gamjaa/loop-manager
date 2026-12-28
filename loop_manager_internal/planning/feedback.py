@@ -1,8 +1,10 @@
 """관리 PR 간 단방향 의견. 댓글은 배정·승인·완료 입력으로 쓰지 않는다."""
 import hashlib
 import json
+import logging
 import re
 
+from loop_manager_internal.agents.runner import AgentFailure,AgentSuccess,CallGuard
 from loop_manager_internal.execution.validation_feedback import redact_secrets
 from loop_manager_internal.storage.state import packed
 
@@ -72,38 +74,43 @@ def receive(store,github,pull,scope):
     return question
 
 
-def send(store,github,scope,role,target,note):
+def send(store,github,scope,role,target,note,guard):
     kind=note.get('kind')
-    if kind not in ('CORRECTION','SUGGESTION','USER_DECISION'):
-        return
     message,basis=note.get('message'),note.get('basis')
-    if not all(isinstance(value,str) and value.strip() for value in (message,basis)):
-        return
     number,head=target['pr_number'],target['head_sha']
     text=redact_secrets(f'**[{role} · {kind}]** {scope}\n\n{message[:650]}\n\n근거 — {basis[:220]}')
     text=text.replace('<!--','&lt;!--').replace('@','＠')
     token=hashlib.sha256(packed([number,scope,kind,basis.strip()]).encode()).hexdigest()[:32]
+    confirmed=False
     try:
         pull=github.pull(number)
         if (pull['head']['sha']!=head or pull['head']['ref']!=target['branch']
                 or (pull['head']['repo'] or {}).get('full_name','').casefold()!=github.repo.casefold()
                 or pull['base']['ref']!=target['base_branch']
                 or pull['state']!='open' and not (target['kind']=='planning' and pull.get('merged_at'))):
-            return
+            return False
+        confirmed=True
         for key,revision,_,_ in comments(github,number):
             if key==token:
                 if kind=='CORRECTION' and revision!=head:
                     return '동일한 교정 근거가 새 후보에서 반복됐습니다. 사용자 확인이 필요합니다. '+text
                 return
         body=f'<!-- loop-manager:note {token} {head} {kind} -->\n{text}'
+        with store.connect() as db:
+            if not guard.current(db):
+                return False
         github.api(f'repos/{github.repo}/issues/{number}/comments',method='POST',payload={'body':body})
     except (RuntimeError,OSError,ValueError):
         with store.transaction() as db:
+            if not guard.current(db):
+                return False
             store.notify(db,'comment:'+github.repo+':'+token,github.repo,scope,f'PR #{number} 의견 게시 실패\n{text}')
             db.execute('UPDATE projects SET last_error=? WHERE repo=?',(f'PR #{number} 의견 게시 미확인\n{text}',github.repo))
+        if not confirmed:
+            return False
 
 
-def call(store,github,agent,project,scope,role,path,prompt,**kwargs):
+def call(store,github,agent,project,scope,role,path,prompt,*,fingerprint=None,**kwargs):
     repo=project['repo']
     planning=role=='planner'
     pulls=store.rows("SELECT m.*,p.base_branch FROM managed_prs m JOIN projects p USING(repo) WHERE repo=? "
@@ -125,17 +132,27 @@ def call(store,github,agent,project,scope,role,path,prompt,**kwargs):
         prompt+=('\n관련 관리 PR '+packed({n:v['url'] for n,v in targets.items()})+
                  '에 작업 중 발견한 의견 하나만 선택적으로 feedback={pr:번호,kind:CORRECTION/SUGGESTION/USER_DECISION,'
                  'basis:확정 명세 위치 또는 오류 근거,message:의견}으로 반환하세요. 댓글만을 위한 조사·답변은 금지합니다.')
-    result=agent.call(project,scope,role,path,prompt,**kwargs)
+    guard=CallGuard(repo,scope,role,kwargs.get('generation'),fingerprint)
+    result=agent.call(project,scope,role,path,prompt,guard=guard,**kwargs)
     if result.kind!='SUCCESS':
         return result
     with store.transaction() as db:
+        if not guard.current(db):
+            return AgentFailure('STALE','호출 입력이 변경됐습니다.')
         for item in pending:
-            db.execute("UPDATE external_jobs SET state='OBSERVED',remote_result=NULL WHERE job_key=?",(item['job_key'],))
+            db.execute("UPDATE external_jobs SET state='OBSERVED',remote_result=NULL WHERE job_key=? "
+                       "AND kind='note' AND state='PENDING' AND expected_input=?",(item['job_key'],item['expected_input']))
     note=result.decision.get('feedback')
-    if not pending and isinstance(note,dict) and type(note.get('pr')) is int and note['pr'] in targets:
-        repeated=send(store,github,scope,role,targets[note['pr']],note)
-        if repeated:
-            result.decision.update(result='UNRESOLVED' if planning else 'USER_DECISION',evidence=repeated)
-    if isinstance(note,dict) and note.get('kind')=='USER_DECISION':
-        result.decision['result']='UNRESOLVED' if planning else 'USER_DECISION'
+    if (not pending and isinstance(note,dict) and type(note.get('pr')) is int and note['pr'] in targets
+            and note.get('kind') in ('CORRECTION','SUGGESTION','USER_DECISION')
+            and all(isinstance(note.get(k),str) and note[k].strip() for k in ('basis','message'))):
+        repeated=send(store,github,scope,role,targets[note['pr']],note,guard)
+        if repeated is False:
+            return result
+        if repeated or note['kind']=='USER_DECISION':
+            updated=dict(result.decision,result='UNRESOLVED' if planning else 'USER_DECISION',
+                         evidence=repeated or result.decision['evidence'])
+            return AgentSuccess(updated,result.message,result.session_id)
+    elif note is not None:
+        logging.getLogger(__name__).warning('%s %s: 유효한 대상이나 필수 필드가 없는 feedback을 무시합니다.',scope,role)
     return result

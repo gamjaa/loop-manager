@@ -2,9 +2,12 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock,patch
 
+from loop_manager_internal.agents.executors import PROFILES,Response
+from loop_manager_internal.agents.runner import Agent
 from loop_manager_internal.catalog.observer import catalog,synchronize
+from loop_manager_internal.config.settings import Settings
 from loop_manager_internal.git.repository import GitError
 from loop_manager_internal.planning.proposals import metadata,observe_pulls,proposal,record_pull
 from loop_manager_internal.storage.state import Store
@@ -91,6 +94,43 @@ class ProposalTests(unittest.TestCase):
         self.assertIn('정책',notes[0]['body'])
         self.assertIsNotNone(feedback.receive(self.store,self.github,item,'R-001'))
         self.assertIsNone(feedback.receive(self.store,self.github,item,'R-001'))
+
+    def test_incomplete_or_unrelated_feedback_cannot_override_pass(self):
+        from loop_manager_internal.planning import feedback
+        record_pull(self.store,'owner/repo',pull(),{'kind':'planning','primary_requirement_id':'R-001','plan_ids':['G-001']})
+        for note in ({'kind':'USER_DECISION','pr':1},
+                     {'kind':'USER_DECISION','pr':99,'basis':'AC','message':'질문'}):
+            self.agent.call.return_value.decision={'result':'PASS','evidence':'ok','feedback':note}
+            result=feedback.call(self.store,self.github,self.agent,self.repository.project,'G-001','reviewer',self.workspace,'prompt')
+            self.assertEqual(result.decision['result'],'PASS')
+        self.github.api.assert_not_called()
+
+    def test_unconfirmed_target_cannot_override_review_but_post_failure_keeps_question(self):
+        from loop_manager_internal.planning import feedback
+        repo='owner/repo'
+        self.github.repo=repo
+        item=pull()
+        item['base']['ref']='main'
+        record_pull(self.store,repo,item,{'kind':'planning','primary_requirement_id':'R-001','plan_ids':['G-001']})
+        self.agent.call.return_value.decision={'result':'PASS','evidence':'ok','feedback':{
+            'pr':1,'kind':'USER_DECISION','basis':'AC','message':'질문'}}
+        self.github.pull.side_effect=[GitError('대상 미확인'),item]
+        self.github.api.side_effect=[[],GitError('게시 미확인')]
+        for expected in ('PASS','USER_DECISION'):
+            result=feedback.call(self.store,self.github,self.agent,self.repository.project,'G-001','reviewer',self.workspace,'prompt')
+            self.assertEqual(result.decision['result'],expected)
+
+    def test_stale_planner_cannot_record_context_or_unresolved_judgment(self):
+        root=Path(__file__).resolve().parents[1]
+        agent=Agent(self.store,self.root,root,Settings(root/'config/config.ini.example'))
+        self.repository.refresh.return_value='newbase'
+        self.repository.archive_only.return_value=False
+        response=Response('{"result":"UNRESOLVED","evidence":"old"}','session')
+        with patch.object(PROFILES['codex'].executor,'execute',return_value=response):
+            with self.assertRaisesRegex(GitError,'STALE'):
+                proposal(self.store,self.repository,self.github,agent,self.snapshot,'R-001','requirement_changed')
+        self.assertFalse(self.store.rows("SELECT 1 FROM external_jobs WHERE kind='context'"))
+        self.assertFalse(self.store.rows("SELECT 1 FROM requirement_states WHERE judgment='UNRESOLVED'"))
 
     def test_one_draft_pr_contains_questions_and_commits_planning_revision_after_observation(self):
         self.assertTrue(proposal(self.store,self.repository,self.github,self.agent,self.snapshot,'R-001','requirement_changed'))

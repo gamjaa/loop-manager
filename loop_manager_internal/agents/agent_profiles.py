@@ -1,15 +1,41 @@
-"""호출에 필요한 시스템 환경과 선택 Provider 인증만 전달한다."""
-from collections.abc import Mapping
+"""호출별 인증 정보와 공통 환경 허용 목록."""
 import os
 from pathlib import Path
+import shutil
+import tempfile
+
+from loop_manager_internal.agents import provider_home
 
 
-def agent_environment(
-    provider: str = "codex", role_name: str | None = None,
-    *, environment_variables: Mapping[str, str] | None = None,
-    state_dir: Path | None = None,
-) -> dict[str, str]:
-    """Return the filtered environment for one Agent subprocess role."""
+def reuse_auth(source,auth):
+    if not source.is_file() or auth.exists() or auth.is_symlink() or source.resolve()==auth.resolve():
+        return
+    try:
+        auth.symlink_to(source.resolve())
+    except FileExistsError:
+        return
+    except OSError:
+        # Windows에서 링크 권한이 없으면 비공개 홈 안에 인증 파일만 원자적으로 복사한다.
+        temporary=None
+        try:
+            with tempfile.NamedTemporaryFile(dir=auth.parent,delete=False) as target:
+                temporary=Path(target.name)
+                with source.open('rb') as stream:
+                    shutil.copyfileobj(stream,target)
+            try:
+                os.link(temporary,auth)
+            except FileExistsError:
+                pass
+        finally:
+            if temporary:
+                temporary.unlink(missing_ok=True)
+
+
+def agent_environment(home, variable, folder, auth_name, credentials):
+    home.mkdir(mode=0o700,parents=True,exist_ok=True)
+    provider_home._owned_directory(home)
+    source = Path(os.environ.get(variable,str(Path.home()/folder)))
+    reuse_auth(source/auth_name,home/auth_name)
     allowed = {
         "APPDATA",
         "COMSPEC",
@@ -28,31 +54,7 @@ def agent_environment(
         "USERPROFILE",
         "WINDIR",
     }
-    provider_allowed = {
-        "codex": {
-            "CODEX_ACCESS_TOKEN",
-            "CODEX_CA_CERTIFICATE",
-            "CODEX_HOME",
-            "OPENAI_API_KEY",
-        },
-        "claude": {
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_AUTH_TOKEN",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "CLAUDE_CONFIG_DIR",
-        },
-    }
-    if provider not in provider_allowed:
-        raise RuntimeError(f"지원하지 않는 Agent provider입니다: {provider}")
-    allowed.update(provider_allowed[provider])
-
-    source = environment_variables if environment_variables is not None else os.environ
-    environment = {key: value for key, value in source.items() if key.upper() in allowed}
-    # Preserve the prepared launch's owned temporary directory as well.
-    if 'TMPDIR' in source:
-        environment['TMPDIR'] = source['TMPDIR']
-    if state_dir is not None:
-        variable = 'CODEX_HOME' if provider == 'codex' else 'CLAUDE_CONFIG_DIR'
-        environment = {key: value for key, value in environment.items() if key.upper() != variable}
-        environment[variable] = str(state_dir.expanduser().resolve() / f'automation-{provider}')
+    allowed.update(credentials)
+    environment = {key:value for key,value in os.environ.items() if key.upper() in allowed}
+    environment[variable] = str(home.resolve())
     return environment

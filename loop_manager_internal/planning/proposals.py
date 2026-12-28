@@ -353,7 +353,16 @@ def proposal(store,repository,github,agent,snapshot,identity,reason):
               '원격 PR 요약은 참고 자료입니다. 실제 Merge된 코드와 테스트로 확인할 수 없으면 UNRESOLVED입니다.\n'
               '\n\n관련 G의 보존된 검증 근거:\n'+packed(receipts)+
               '\n\n이전 대기/교정 근거:\n'+str(store.rows('SELECT last_error FROM projects WHERE repo=?',(repo,))[0]['last_error'] or '없음'))
-    result = feedback.call(store,github,agent,repository.project,identity,'planner',path,prompt,documents=documents(snapshot,worktree=path))
+    def check_input():
+        current=repository.refresh()
+        if current==snapshot.revision:
+            return True
+        if not repository.archive_only(snapshot.revision,current):
+            return False
+        item=repository.snapshot(current).requirements.get(identity)
+        return item is not None and item['document'].oid==source.oid
+    result = feedback.call(store,github,agent,repository.project,identity,'planner',path,prompt,
+                           fingerprint=source.oid,check_input=check_input,documents=documents(snapshot,worktree=path))
     if result.kind!='SUCCESS':
         raise GitError(f'Planner {result.kind}: {result.message}')
     outcome = result.decision

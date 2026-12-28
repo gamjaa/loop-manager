@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 
+from loop_manager_internal.agents.executors import PROFILES
 from loop_manager_internal.catalog.observer import related_plans
 from loop_manager_internal.git.repository import GitError
 from loop_manager_internal.execution.processes import still_running
@@ -115,12 +116,11 @@ def sessions(store,state_dir,repo,scope):
             shared = store.rows('SELECT 1 FROM agent_calls WHERE session_id=? AND (repo!=? OR scope!=?) LIMIT 1',
                                 (session,repo,scope))
             if not shared:
-                home = Path(state_dir)/f'automation-{call["provider"]}'
-                for folder in ('sessions','archived_sessions','projects'):
-                    if not (home/folder).is_dir():
-                        continue
-                    for path in (home/folder).rglob(f'*{session}*'):
-                        if (path.stem==session or path.stem.endswith('-'+session)) and path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(home.resolve()):
+                executor=PROFILES[call['provider']].executor
+                home = Path(state_dir)/f'automation-{executor.executable}'
+                if home.is_dir() and not home.is_symlink() and home.resolve().parent==Path(state_dir).resolve():
+                    for path in executor.session_files(home,session):
+                        if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(home.resolve()):
                             path.unlink()
         for directory in Path(state_dir).glob(f'agent-{call["invocation_id"]}-*'):
             if directory.is_dir() and not directory.is_symlink() and directory.resolve().parent==Path(state_dir).resolve():
