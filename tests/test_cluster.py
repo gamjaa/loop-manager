@@ -32,7 +32,7 @@ class ClusterTests(TestCase):
         synchronize(self.store,self.repo,self.snapshot)
         with self.store.transaction() as db:
             db.execute("UPDATE requirement_states SET last_planned_source_oid=source_oid")
-        self.m=Master(self.store,self.root,self.root,self.settings)
+        self.m=Master(self.store,self.root,self.root,self.settings,'test')
         self.m.ready.add(self.repo)
         self.m.c.catalogs[self.repo]=self.snapshot
         self.service=Service(self.m,'secret','test')
@@ -112,7 +112,7 @@ class ClusterTests(TestCase):
                 self.assertEqual(task['role'],role)
                 result=node.execute(task,self.root,self.root,self.settings,lambda:True)
                 self.assertNotIn('error',result)
-                self.assertTrue(self.m.report('a',execution_key(task),result))
+                self.assertTrue(self.m.report('a',execution_key(task),dict(result,runtime='test')))
                 job=self.store.rows('SELECT * FROM assignments')[0]
                 self.m.finish(job,self.snapshot)
                 with self.store.transaction() as db:
@@ -293,7 +293,12 @@ class ClusterTests(TestCase):
         self.m.c.publish=Mock()
         self.m.maintain(self.repo,self.snapshot)
         self.m.c.publish.assert_not_called()
-        self.assertEqual(self.m.pull('a')['role'],'reviewer')
+        task=self.m.pull('a')
+        self.assertEqual(task['role'],'reviewer')
+        self.m.report('a',execution_key(task),dict(runtime='old',head='abc',fingerprint='fp',
+            reviewer=dict(kind='SUCCESS',message='',decision=dict(result='PASS',evidence='old review'))))
+        self.m.finish(self.store.rows('SELECT * FROM assignments')[0],self.snapshot)
+        self.assertEqual(self.store.plan(*self.key)['status'],'VERIFYING')
 
     def test_drain_does_not_release_previous_checkpoint_after_push_error(self):
         self.register('a')
@@ -317,7 +322,7 @@ class ClusterTests(TestCase):
         repo=self.m.c.repositories[self.repo]=Mock()
         repo.remote_head.return_value='new'
         before=self.store.plan(*self.key)
-        self.m.report('a',execution_key(task),dict(head='new',fingerprint='new',verify=['true','invalid']))
+        self.m.report('a',execution_key(task),dict(head='new',fingerprint='new',verify=['true','invalid'],runtime='test'))
         with self.assertRaises(ValueError):
             self.m.finish(self.store.rows('SELECT * FROM assignments')[0],self.snapshot)
         self.assertEqual(before,self.store.plan(*self.key))
@@ -334,3 +339,182 @@ class ClusterTests(TestCase):
         with self.assertRaisesRegex(StateError,'변경 범위'):
             self.m.finish_plan(dict(repo=self.repo,scope='R-001'),outcome,self.snapshot)
         github.ensure_pull.assert_not_called()
+
+    def test_git_master_tracks_selected_branch_and_node_restarts_from_own_origin(self):
+        import os
+        import shutil
+        from loop_manager_internal.application import cluster
+        from loop_manager_internal.git.repository import command
+        root=Path(__file__).resolve().parents[1]
+        source=self.root/'source'
+        installed=self.root/'installed'
+        command(['git','init','--initial-branch=main',str(source)])
+        shutil.copytree(root/'loop_manager_internal',source/'loop_manager_internal',
+                        ignore=shutil.ignore_patterns('__pycache__'))
+        for relative in ('docs/PLANS.md','skills/product-design/references/quality.md'):
+            (source/relative).parent.mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(root/relative,source/relative)
+        # Exit the real child after the first successful Pull instead of serving forever.
+        (source/'loop_manager.py').write_text("""REWRITE_RUNTIME_VERSION = 1
+from loop_manager_internal.application import cluster
+from loop_manager_internal.application.entrypoint import main
+original=cluster.remote
+def once(url,token):
+    request=original(url,token)
+    def send(route,data):
+        result=request(route,data)
+        if route=='pull':
+            raise SystemExit(0)
+        return result
+    return send
+cluster.remote=once
+def finish_cycle(self):
+    raise KeyboardInterrupt
+cluster.Master.cycle=finish_cycle
+raise SystemExit(main())
+""",encoding='utf8')
+        command(['git','add','.'],cwd=source)
+        command(['git','-c','user.name=Test','-c','user.email=test@example.com','commit','-m','runtime'],cwd=source)
+        command(['git','clone',str(source),str(installed)])
+        command(['git','checkout','-b','release/test'],cwd=source)
+        (source/'docs/PLANS.md').write_text('release')
+        command(['git','-c','user.name=Test','-c','user.email=test@example.com','commit','-am','release'],cwd=source)
+        command(['git','checkout','main'],cwd=source)
+        (installed/'docs/PLANS.md').write_text('local edits')
+        token,_=self.register('build')
+        revision=command(['git','rev-parse','release/test'],cwd=source).stdout.strip()
+        state=self.root/'master state'
+        args=argparse.Namespace(command='master',port=0,listen='127.0.0.1',no_local=True,
+                                update_branch='release/test',runtime_child=False)
+        with patch.dict(os.environ,LOOP_MASTER_TOKEN='a'*32):
+            self.assertEqual(cluster.dispatch(args,None,state,installed,self.settings.path),0)
+        self.assertTrue(Store(state/'loop-manager.db').rows("SELECT 1 FROM sqlite_master WHERE name='nodes'"))
+        release=state/'master-runtime'/'runtimes'/revision
+        self.assertEqual(cluster.master_revision(release),revision)
+        self.assertIsNone(cluster.master_update(release,state/'master-runtime','release/test',revision))
+        self.assertTrue((state/'master-runtime'/f'runtime-{revision}.lock').exists())
+        runtime=cluster.version(release)
+        self.m.ready.clear()
+        state=self.root/'node state'
+        with ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
+            server.service=Service(self.m,'secret',runtime,revision)
+            thread=Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                args=argparse.Namespace(command='node',name='build',runtime_child=False)
+                env=dict(LOOP_MASTER_URL='http://127.0.0.1:'+str(server.server_port),LOOP_NODE_TOKEN=token)
+                run=cluster.subprocess.run
+                with patch.dict(os.environ,env),patch.object(cluster.subprocess,'run',
+                        side_effect=lambda *a,**kw:run(*a,**dict({'timeout':15},**kw))):
+                    self.assertEqual(cluster.dispatch(args,None,state,installed,self.settings.path),0)
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual((installed/'docs/PLANS.md').read_text(),'local edits')
+        directory=state/'nodes'/cluster.digest('build')
+        self.assertEqual(cluster.version(directory/'runtimes'/revision),runtime)
+        self.assertIsNone(self.store.rows("SELECT error FROM nodes WHERE name='build'")[0]['error'])
+        with self.assertRaisesRegex(StateError,'지문'):
+            cluster.prepare_update(installed,directory,dict(revision=revision,runtime='unpublished'))
+        # Even when local HEAD matches origin, the running copy must exclude local edits.
+        main=cluster.master_revision(installed)
+        args=argparse.Namespace(command='master',port=0,listen='127.0.0.1',no_local=True,
+                                update_branch='main',runtime_child=False)
+        state=self.root/'master state'
+        with patch.dict(os.environ,LOOP_MASTER_TOKEN='a'*32):
+            self.assertEqual(cluster.dispatch(args,None,state,installed,self.settings.path),0)
+        self.assertFalse(release.exists())
+        self.assertEqual(cluster.version(state/'master-runtime'/'runtimes'/main),cluster.version(source))
+        self.assertEqual((installed/'docs/PLANS.md').read_text(),'local edits')
+
+    def test_update_waits_for_running_node_and_preserves_pending_report(self):
+        from threading import Event
+        from loop_manager_internal.application import cluster
+        done=Event()
+        change=Event()
+        stop=Mock()
+        stop.is_set.return_value=False
+        task=dict(repo=self.repo,scope='G-001',generation=1,request='first')
+        def request(route,data):
+            if route=='pull':
+                self.assertFalse(change.is_set())
+                return task
+            self.assertEqual(route,'heartbeat')
+            if data['active'] or change.is_set():
+                change.set()
+                return dict(revision='a'*40,runtime='new')
+            return []
+        def execute(*args):
+            self.assertTrue(change.wait(3))
+            done.set()
+            return dict(head='saved')
+        def update(*args):
+            self.assertTrue(done.is_set())
+            self.assertEqual(len(list((self.root/'reports').glob('*.json'))),1)
+            return self.root/'updated'
+        stop.wait.side_effect=lambda _:done.wait(0.01)
+        with patch.object(node,'execute',side_effect=execute),patch.object(cluster,'prepare_update',side_effect=update):
+            self.assertEqual(cluster.listen('build',request,self.root,self.root,self.settings,'old',stop),self.root/'updated')
+
+    def test_bad_runtime_keeps_master_running_and_node_waiting(self):
+        from loop_manager_internal.application import cluster
+        revision='a'*40
+        remote=Mock(stdout=revision+'\trefs/heads/main\n')
+        with patch.object(cluster,'command',return_value=remote), \
+             patch.object(cluster.revision_runtime,'prepare',side_effect=SyntaxError('invalid')), \
+             patch('sys.stderr') as errors:
+            self.assertIsNone(cluster.master_update(self.root,self.root,'main','b'*40))
+            self.assertTrue(errors.write.called)
+            with self.assertRaisesRegex(StateError,'구문 오류'):
+                cluster.prepare_update(self.root,self.root,dict(revision=revision,runtime='new'))
+
+    def test_local_update_renews_running_job_and_stops_new_pulls(self):
+        from threading import Event
+        from loop_manager_internal.application import cluster
+        token,data=self.register('build')
+        self.service.stopping.set()
+        self.assertTrue(self.service.request('pull',token,dict(data,request='req'))['busy'])
+        stop,renewed=Event(),Event()
+        task=dict(repo=self.repo,scope='G-001',generation=1,request='first')
+        key=execution_key(task)
+        reports=[]
+        def request(route,payload):
+            if route=='heartbeat':
+                if payload['active']:
+                    renewed.set()
+                return [key]
+            if route=='report':
+                reports.append(payload['result'])
+                return True
+            self.assertFalse(stop.is_set())
+            stop.set()
+            return task
+        def execute(task,state,root,settings,authorized):
+            self.assertTrue(renewed.wait(3))
+            return dict(authorized=authorized())
+        with patch.object(cluster.node,'execute',side_effect=execute):
+            cluster.listen('local',request,self.root,self.root,self.settings,'old',stop)
+        self.assertEqual(reports,[dict(authorized=True,runtime='old')])
+
+    def test_resident_master_retries_and_hands_off_next_revision(self):
+        import os
+        from loop_manager_internal.application import cluster
+        from loop_manager_internal.runtime import revision_runtime
+        directory=self.root/'master-runtime'
+        target=directory/'runtimes'/('b'*40)
+        target.mkdir(parents=True)
+        args=argparse.Namespace(command='master',listen='127.0.0.1',port=0,no_local=True,
+                                update_branch='develop',runtime_child=True,runtime_token='launch')
+        with patch.dict(os.environ,LOOP_MASTER_TOKEN='a'*32), \
+             patch.object(cluster,'version',return_value='test'),patch.object(cluster,'command'), \
+             patch.object(cluster,'master_revision',return_value='a'*40), \
+             patch.object(cluster,'Service',return_value=self.service),patch.object(self.service.wake,'wait'), \
+             patch.object(cluster.Master,'cycle') as cycle,patch.object(cluster,'time') as clock, \
+             patch.object(cluster,'master_update',side_effect=[None,target]) as check:
+            clock.monotonic.side_effect=[0,10,61,62,123]
+            code=cluster.dispatch(args,self.store,self.root,self.root,self.settings.path)
+        self.assertEqual(code,revision_runtime.HANDOFF_EXIT)
+        self.assertEqual(cycle.call_count,2)
+        self.assertEqual(check.call_count,2)
+        check.assert_called_with(self.root,directory,'develop','a'*40)
+        self.assertEqual(revision_runtime.consume_handoff(directory/'handoff-launch.json','launch','a'*40),target.name)

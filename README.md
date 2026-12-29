@@ -60,7 +60,7 @@ gh skill install gamjaa/loop-manager product-design --agent claude-code --scope 
 
 ## 상시 실행
 
-[운영 안내](docs/OPERATIONS.md#상시-실행과-node-연결)에 따라 전용 상태 경로와 인증 토큰을 준비한다. `python loop_manager.py master`는 기본으로 로컬 Node를 포함한다. 원격 실행기는 `python loop_manager.py node <이름>`으로 연결한다. 수동 예약은 작업 브랜치 이름을 반환한다.
+[운영 안내](docs/OPERATIONS.md#상시-실행과-node-연결)에 따라 전용 상태 경로와 인증 토큰을 준비한다. `python loop_manager.py master`는 기본으로 로컬 Node를 포함한다. `master --update-branch develop`은 `origin/develop`의 최신 커밋을 추적하며 원격 Node는 Master 버전에 자동으로 맞춘다. 원격 실행기는 `python loop_manager.py node <이름>`으로 연결한다. 수동 예약은 작업 브랜치 이름을 반환한다.
 
 ## 기존 일회 실행 명령
 

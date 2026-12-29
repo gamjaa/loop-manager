@@ -2,13 +2,26 @@
 
 ## 상시 실행과 Node 연결
 
-[멀티 노드 설계](design/multi-node.md)에 따라 같은 버전의 코드와 각 환경의 `config/config.ini`를 준비한다. 기존 스케줄러와 실행을 중지하고 미게시 변경을 보존한다. 스키마 3 전용 새 상태 경로를 사용한다. 이전 DB는 자동 이관하지 않는다. 아래 예시에서 Python은 설치한 실행 환경의 Python으로 바꾼다.
+[멀티 노드 설계](design/multi-node.md)에 따라 자동 갱신을 지원하는 Loop Manager와 각 환경의 `config/config.ini`를 준비한다. 기존 스케줄러와 실행을 중지하고 미게시 변경을 보존한다. 스키마 3 전용 새 상태 경로를 사용한다. 이전 DB는 자동 이관하지 않는다. 아래 예시에서 Python은 설치한 실행 환경의 Python으로 바꾼다.
 
 1. Master 프로세스에만 32자 이상의 임의 ASCII 문자열을 `LOOP_MASTER_TOKEN`으로 설정한다. 관리 CLI에서도 이 값을 사용한다. 토큰을 명령행이나 저장소에 기록하지 않는다. Master에 Git과 GitHub CLI를 인증한다. Master는 관리 PR과 원격 담당 기록을 갱신한다. 각 Node는 담당 브랜치에 Push할 수 있어야 하며 보관을 맡는 Node에는 base Push 권한도 필요하다.
 2. `python loop_manager.py --state-dir ./master-state master`로 시작한다. 기본 주소는 `127.0.0.1:8766`이며 로컬 Node 이름은 `local`이다. 원격에서 연결하려면 `--listen <Master의 Tailscale IP>`를 사용한다. 평문 HTTP이므로 공용 인터페이스에 노출하지 않는다. `--no-local`은 로컬 Agent·Verify 배정을 끈다.
 3. 별도 관리 터미널에서 `LOOP_MASTER_URL=http://<바인딩한 주소>:8766`과 관리 토큰을 설정한다. `python loop_manager.py add /path/to/project --base main --provider codex`로 등록한다. 경로는 **Master의 checkout**이다. 이후 조회·제어에는 `owner/repo`를 사용한다. 기존 원격 소유자가 있으면 이전 실행 중지를 확인하고 아래 [역할 인수](#역할-설정과-인수) 절차로 Master가 양쪽을 인수한다. 로컬 인수 명령은 URL을 설정하지 않은 터미널에서 Master 종료 후 동일 상태 경로로 실행한다.
 4. 원격 실행이 필요하면 관리 CLI에서 `python loop_manager.py nodes register build`를 실행한다. 반환된 토큰은 해당 Node의 `LOOP_NODE_TOKEN`에만 보관한다. Node에는 관리 토큰을 전달하지 않는다. Node에서 Master URL, Git과 AI 인증, 빌드 환경을 준비한 뒤 `python loop_manager.py node build`를 실행한다. 같은 이름은 한 설치에서만 사용한다. 프로젝트별로 적어도 하나의 허용 Node가 보관 역할(`archive`)을 수행하도록 설정한다.
-5. `python loop_manager.py nodes`와 `python loop_manager.py status`로 접속과 배정을 확인한다. 프로토콜이나 코드·지침 지문이 다르면 배정하지 않는다. 코드·설정 변경은 작업을 반환한 뒤 서비스를 재시작해 반영한다.
+5. `python loop_manager.py nodes`와 `python loop_manager.py status`로 접속과 배정을 확인한다. 프로토콜이나 코드·지침 지문이 다르면 배정하지 않는다. 설정 파일만 변경했다면 서비스를 재시작한다.
+
+### 자동 갱신
+
+Master에서 추적할 **Loop Manager 저장소**의 브랜치를 지정한다. 예를 들어 다음 명령은 `origin/develop`을 추적한다.
+
+```sh
+python loop_manager.py --state-dir ./master-state master --update-branch develop
+```
+
+- 원격 Node를 사용할 때는 위 명령에 기존 `--listen`, `--port` 설정을 유지한다. `--update-branch` 생략 시 Master는 설치 버전으로 동작한다. 자동 실행할 코드를 결정하므로 쓰기 권한을 관리하는 신뢰할 수 있는 브랜치를 지정한다.
+- 이 기능이 없는 기존 Master와 Node는 처음 한 번 직접 갱신하고 재시작한다. 이후 각 Node는 기존 `node build` 명령으로 연결하면 된다. 모든 호스트에서 자신의 Git `origin`으로 Master 커밋을 읽을 수 있어야 한다.
+- Master는 시작 시와 약 60초마다 조회한다. 시작 시에는 로컬 HEAD가 같아도 격리 사본을 사용한다. 갱신 준비에 실패하면 기존 버전을 유지하고 재시도한다. 전환 시 신규 배정을 멈추고 로컬 호출이 반환된 뒤 API 연결이 잠시 끊길 수 있다. Node는 게시되지 않은 커밋이나 지문 불일치 등으로 준비에 실패하면 30초 뒤 재시도한다. 지속되면 실행 로그와 각 설치의 `git remote get-url origin`, Master의 미커밋 변경을 확인한다.
+- 설치 폴더와 로컬 설정은 유지한다. Python·Git·AI CLI 등 외부 도구의 설치와 DB 스키마 이전은 자동 갱신 범위에 포함되지 않는다.
 
 ### 배정 정책 예시
 

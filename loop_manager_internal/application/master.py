@@ -37,7 +37,8 @@ def execution_key(task):
 
 
 class Master:
-    def __init__(self,store,state,root,settings):
+    def __init__(self,store,state,root,settings,runtime):
+        self.runtime=runtime
         self.store,self.state,self.settings=store,state,settings
         self.c=Coordinator(store,state,root,settings)
         self.c.distributed=True
@@ -373,6 +374,10 @@ class Master:
         if role!='planner':
             plan=self.store.plan(repo,scope)
             if plan['generation']!=job['generation'] or STAGES.get(plan['status'])!=role:
+                return
+            if role in ('verify','reviewer') and result.get('runtime')!=self.runtime:
+                # Usage is already recorded. Revalidate pending evidence under the new runtime.
+                self.store.apply(repo,scope,job['generation'],plan['input_fingerprint'],plan['status'],'VERIFYING')
                 return
         if result.get('error'):
             raise StateError(result['error'])

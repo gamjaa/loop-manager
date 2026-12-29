@@ -20,6 +20,7 @@ def build_parser():
     master.add_argument('--listen',default='127.0.0.1')
     master.add_argument('--port',type=int,default=8766)
     master.add_argument('--no-local',action='store_true')
+    master.add_argument('--update-branch',help='자동 갱신할 Loop Manager origin 브랜치')
     node = commands.add_parser('node',help='Master에 연결')
     node.add_argument('name')
     nodes = commands.add_parser('nodes')

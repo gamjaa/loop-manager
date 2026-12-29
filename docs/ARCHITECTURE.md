@@ -2,7 +2,7 @@
 
 > **문서 상태 — 재구현 설계.** [PRODUCT.md](PRODUCT.md)의 정책을 구현하는 구조와 데이터 계약이다. 신규 DB 전용이며 전환 절차와 실행 조건은 [운영 안내](OPERATIONS.md)를 따른다.
 
-> **상시 실행** — [Master와 Node](design/multi-node.md)가 배정·인계와 원격 실행 경계를 정의한다. 아래 환경별 상태 관리·CLI 직접 접근·고정 역할·runtime 자동 인계는 기존 일회 실행에 한정한다. 두 실행 방식의 상태 경로를 분리한다.
+> **상시 실행** — [Master와 Node](design/multi-node.md)가 배정·인계와 원격 실행 경계를 정의한다. 아래 환경별 상태 관리·CLI 직접 접근·고정 역할은 기존 일회 실행에 한정한다. 두 실행 방식의 상태 경로를 분리한다.
 
 ## 1. 구조와 책임
 
@@ -293,6 +293,8 @@ DB 없는 새 환경에서는 Repository·base·활성/보관 문서·`loop-mana
 자동 Worker와 Verify 전후에 격리 공간의 ignored 파일을 확인한다. 실행 전 비어 있거나 직전 생성 기록과 일치할 때만 빌드·캐시 경로의 파일 목록과 파일 식별자·크기·시각을 지문화한다. `external_jobs`의 `generated` 기록은 작업 경로와 브랜치에 결합한다. 수동 작업, 출처 불명 파일, 변경된 지문은 자동 삭제 근거로 쓰지 않는다.
 
 ## 11. 자체 runtime 선택과 갱신
+
+상시 실행에서는 [Master의 브랜치 추적과 Node의 버전 동기화](design/multi-node.md#자동-갱신)를 적용한다. 두 실행 형태 모두 Git 커밋별 격리 설치와 구문 검사를 사용한다. 아래의 base 선택과 단계별 변경 감지는 일회 실행 기준이다.
 
 Bootstrap은 자신의 등록 원격 base에서 **검증된 실행 revision**을 선택한다. 사용자 기본 checkout이나 G의 Worktree는 실행 코드 원본이 아니다. 선택 runtime의 경로·Repository·SHA가 실제로 일치하는지만 확인하며, 다른 Worktree 변화나 과거 scope snapshot을 차단 조건으로 삼지 않는다.
 
