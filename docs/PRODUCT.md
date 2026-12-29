@@ -2,6 +2,8 @@
 
 > **문서 상태 — 현재 제품 정책.** 재구현의 동작 기준이다. 신규 설치·기존 상태 전환과 실환경 확인 범위는 [운영 안내](OPERATIONS.md)를 따른다.
 
+> **전환 예정** — [멀티 노드 전환 설계](design/multi-node.md)에서 상시 실행 Master, 동적 Node 배정과 수동 개발 예약을 확정했다. 아래 외부 스케줄러·고정 역할·CLI 직접 준비 정책은 전환 전 동작이다.
+
 ## Summary
 
 Loop Manager는 사용자가 작성한 Requirement에서 AI Planner가 필요한 ExecPlan을 도출하고, 확정된 작업을 Worker·Verify·Reviewer로 구현·검토한 뒤 GitHub Pull Request를 생성하는 개발 자동화 도구다.

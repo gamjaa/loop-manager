@@ -2,6 +2,8 @@
 
 > **문서 상태 — 재구현 설계.** [PRODUCT.md](PRODUCT.md)의 정책을 구현하는 구조와 데이터 계약이다. 신규 DB 전용이며 전환 절차와 실행 조건은 [운영 안내](OPERATIONS.md)를 따른다.
 
+> **전환 예정** — [멀티 노드 전환 설계](design/multi-node.md)는 아래 환경별 SQLite·역할 소유권·로컬 실행 조율을 대체할 책임 경계와 인계 조건을 정의한다. 현재 코드에는 적용되지 않았다.
+
 ## 1. 구조와 책임
 
 Loop Manager는 외부 스케줄러가 호출하는 Python 프로그램이다. Manager는 원격 Git·GitHub를 관측해 작업을 선택하고, Planner·Worker·Reviewer에게 의미 판단을 위임한다. 상태 전이·검증 프로세스·Git 게시·PR 동기화는 Manager가 확정한다.

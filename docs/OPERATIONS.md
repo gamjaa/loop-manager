@@ -1,5 +1,7 @@
 # 운영 안내
 
+이 문서는 현재 배포 방식의 실행 절차를 다룬다. [멀티 노드 전환과 복구](design/multi-node.md#전환과-복구)는 구현 전 설계이며 현재 설치에 적용하지 않는다.
+
 ## 인증과 실행 조건
 
 Git·GitHub CLI·선택 Agent CLI를 같은 실행 계정에서 설치·인증한다. Manager는 Git Push와 PR 생성·본문 갱신·Draft/Ready·필요 없는 PR Close·완료 문서 Archive를 수행한다. 최종 PR Merge는 사용자가 맡는다. Archive 게시에는 base Push 권한이 필요하다.
