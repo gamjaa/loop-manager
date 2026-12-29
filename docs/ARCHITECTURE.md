@@ -219,9 +219,9 @@ Ponytail은 Worker에 매번 정확히 한 번 전달한다. 재사용 가능한
 
 지침은 현재 선택 runtime 원본에서 불러오고 Provider의 기존 system/developer 지침과 프로젝트 규칙을 보존한다. 적용한 지침의 내용 해시를 Agent 결과와 연결한다. 같은 Worker 세션에는 새로운 변경·미해결 실패·완료 목표 위주로 전달한다. Codex·Claude는 사용자 개인 설정 전체를 복제하지 않는 자동 실행 전용 Provider별 홈을 사용하고 필요한 인증만 안전하게 재사용한다. 공통 Provider 홈에서도 호출별 세션·임시 파일·역할별 실행 설정·출력을 분리한다. 세션이 유실되면 최신 원격 작업물과 짧은 현재 문맥으로 새 세션을 시작한다.
 
-Worker는 구현 완료 후보·Checkpoint·사용자 결정 요청·복구 불가 충돌을 구조화해 반환한다. Reviewer는 PASS 또는 구체적 교정 근거를 반환한다. **Manager만 실제 실행 단계와 PR 상태를 확정**한다. Provider 오류는 일시적 실패·사용량 한도·인증/설정 실패·세션 소실·출력 형식 오류를 구분하며 중복 재시도 계층을 만들지 않는다.
+Planner와 Reviewer는 각각 R 최종 판단과 G 검토의 AC별 근거를 `evidence`에 기록한다. Worker는 구현 완료 후보·Checkpoint·사용자 결정 요청·복구 불가 충돌을 구분해 반환한다. **Manager만 실제 실행 단계와 PR 상태를 확정**한다. Provider 오류는 일시적 실패·사용량 한도·인증/설정 실패·세션 소실·출력 형식 오류를 구분하며 중복 재시도 계층을 만들지 않는다.
 
-Worker는 관련 테스트를 실행하고 필요하면 중간 Checkpoint를 요청한다. Manager가 변경을 확인해 Commit·Push하고 작업물을 보존한다. Checkpoint는 최종 Verify·Review 성공이 아니다.
+Worker는 관련 테스트를 실행해 구현 완료 후보와 중간 Checkpoint의 `tests`에 시나리오별 결과나 미실행 사유를 남긴다. Manager가 변경을 확인해 Commit·Push하고 작업물을 보존한다. Checkpoint는 최종 Verify·Review 성공이 아니다.
 
 호출 성공과 실패를 분리하고 성공에만 역할별 판단을 연결한다. JSON의 역할·판단·근거, Worker 후보와 Checkpoint의 테스트 보고, Planner의 선택적 ID 목록 형식을 성공 문맥 저장 전에 검증한다. 재점검 응답에서 최초 세션 ID를 확인할 수 없으면 `SESSION_LOST`로 처리한다.
 
