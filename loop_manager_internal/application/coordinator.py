@@ -36,6 +36,7 @@ class Coordinator:
         self.repositories,self.github,self.catalogs = {},{},{}
         self.active,self.completed_verifies,self.completed_reviews = {},set(),set()
         self.planned_inputs = set()
+        self.distributed = False
         self.runtime_boundary = runtime_boundary
         self.handoff_target = None
         self.configuration_hash=None
@@ -125,11 +126,11 @@ class Coordinator:
                            prior_heads.get(pull['number'])!=pull['head']['sha'])):
                     if not pull['draft']:
                         github.set_draft(pull,True)
-                    path=repository.prepare(plan['branch'],published=True)
+                    path=None if self.distributed else repository.prepare(plan['branch'],published=True)
                     with self.store.transaction() as db:
                         db.execute("UPDATE exec_plans SET status='VERIFYING' WHERE repo=? AND plan_id=?",(repo,identity))
                         db.execute('UPDATE exec_plan_runs SET generation=generation+1,input_fingerprint=NULL,worktree=?,candidate_sha=?,retry_after=NULL '
-                                   'WHERE repo=? AND plan_id=?',(str(path),pull['head']['sha'],repo,identity))
+                                   'WHERE repo=? AND plan_id=?',(str(path) if path else None,pull['head']['sha'],repo,identity))
         self.catalogs[repo] = snapshot
         if project['request_kind']=='register':
             self.store.finish_project_request(repo,project['request_id'],f'{repo} 등록 확인 완료')
@@ -283,17 +284,19 @@ class Coordinator:
                 if not remote:
                     self.retry(repo,identity,'수동 제출 원격 브랜치를 확인할 수 없습니다.')
                     continue
-                path = repository.prepare(plan['branch'],saved_path=plan['worktree'],published=True)
-                repository.synchronize_head(path,plan['branch'])
-                if repository.head(path)!=remote or repository.dirty(path):
-                    self.retry(repo,identity,'수동 공간에 제출 원격과 다른 미게시 작업이 있어 보존합니다.')
-                    continue
+                path = None
+                if not self.distributed:
+                    path = repository.prepare(plan['branch'],saved_path=plan['worktree'],published=True)
+                    repository.synchronize_head(path,plan['branch'])
+                    if repository.head(path)!=remote or repository.dirty(path):
+                        self.retry(repo,identity,'수동 공간에 제출 원격과 다른 미게시 작업이 있어 보존합니다.')
+                        continue
                 with self.store.transaction() as db:
                     db.execute("UPDATE exec_plans SET status='VERIFYING' WHERE repo=? AND plan_id=? AND status NOT IN ('MERGED','CANCELLED')",
                                (repo,identity))
-                    db.execute("UPDATE exec_plan_runs SET manual_mode='SUBMITTED',generation=generation+1,worktree=?,candidate_sha=?,"
+                    db.execute("UPDATE exec_plan_runs SET manual_mode='SUBMITTED',published=1,generation=generation+1,worktree=?,candidate_sha=?,"
                                'input_fingerprint=NULL,retry_after=NULL WHERE repo=? AND plan_id=? AND request_id=?',
-                               (str(path),remote,repo,identity,row['request_id']))
+                               (str(path) if path else None,remote,repo,identity,row['request_id']))
 
     def candidate(self,repo,plan):
         repository=self.repositories[repo]
@@ -336,7 +339,7 @@ class Coordinator:
         repository,github = self.repositories[repo],self.github[repo]
         prs = self.store.rows("SELECT * FROM managed_prs WHERE repo=? AND kind='implementation' AND state='OPEN'",(repo,))
         current_pr = next((row for row in prs if plan['plan_id'] in json.loads(row['plan_ids'])),None)
-        if current_pr and not current_pr['draft']:
+        if github is not None and current_pr and not current_pr['draft']:
             github.set_draft(github.pull(current_pr['pr_number']),True)
         def reserved(path):
             with self.store.transaction() as db:
@@ -523,16 +526,23 @@ class Coordinator:
 
     def publish(self,repo,plan,input_fingerprint):
         repository,github = self.repositories[repo],self.github[repo]
+        expected_base=self.catalogs[repo].revision if self.distributed else None
         self.catalogs[repo]=self.latest_inputs(repo)
+        if self.distributed and self.catalogs[repo].revision!=expected_base:
+            raise GitError('게시 중 base가 변경됐습니다.')
         current_plan=self.store.plan(repo,plan['plan_id'])
         if current_plan['generation']!=plan['generation'] or current_plan['status']!='REVIEWING':
             raise GitError('게시 전 최신 확정 G가 바뀌었습니다.')
         if self.store.paused(repo):
             return False
-        _,current = self.candidate(repo,plan)
+        if self.distributed:
+            current = current_plan['input_fingerprint'] if repository.remote_head(plan['branch'])==plan['candidate_sha'] else None
+        else:
+            _,current = self.candidate(repo,plan)
         if current!=input_fingerprint:
             raise GitError('게시 전 후보·검증 입력이 바뀌었습니다.')
-        repository.publish(plan['worktree'],plan['branch'],published=bool(plan['published'] or plan['pr_url']))
+        if not self.distributed:
+            repository.publish(plan['worktree'],plan['branch'],published=bool(plan['published'] or plan['pr_url']))
         primary = plan['primary_requirement_id']
         receipts=self.store.rows('SELECT stage,evidence FROM validation_receipts WHERE repo=? AND plan_id=? AND success=1 AND input_fingerprint=?',
                                  (repo,plan['plan_id'],input_fingerprint))
@@ -562,10 +572,14 @@ class Coordinator:
             raise MergeConflict('구현 PR의 Merge 충돌을 복구해야 합니다.')
         if pull.get('mergeable') is None:
             raise GitError('구현 PR 충돌 여부를 아직 확인할 수 없습니다.')
+        expected_base=self.catalogs[repo].revision if self.distributed else None
         self.catalogs[repo]=self.latest_inputs(repo)
+        if self.distributed and self.catalogs[repo].revision!=expected_base:
+            raise GitError('게시 중 base가 변경됐습니다.')
         current_plan=self.store.plan(repo,plan['plan_id'])
         if (current_plan['generation']!=plan['generation'] or current_plan['status']!='REVIEWING'
-                or self.candidate(repo,current_plan)[1]!=input_fingerprint):
+                or (current_plan['input_fingerprint']!=input_fingerprint or repository.remote_head(plan['branch'])!=plan['candidate_sha']
+                    if self.distributed else self.candidate(repo,current_plan)[1]!=input_fingerprint)):
             raise GitError('Ready 전환 전 현재 후보·확정 명세가 바뀌었습니다.')
         if pull['draft']:
             github.set_draft(pull,False)
@@ -598,9 +612,14 @@ class Coordinator:
         if plan['generation']!=generation or plan['input_fingerprint']!=input_fingerprint or plan['status']!=expected:
             return
         result = future.result()
-        if kind in ('verify','reviewer') and self.candidate(repo,plan)[1]!=input_fingerprint:
+        if kind in ('verify','reviewer') and not self.distributed and self.candidate(repo,plan)[1]!=input_fingerprint:
             self.retry(repo,identity,'호출 후 후보가 바뀌었습니다. 검증을 다시 실행합니다.')
             return
+        self.apply_result(plan,kind,result)
+
+    def apply_result(self,plan,kind,result):
+        repo,identity=plan['repo'],plan['plan_id']
+        generation,input_fingerprint=plan['generation'],plan['input_fingerprint']
         if kind=='worker':
             outcome,evidence,sha = result
             if outcome in ('STALE','RECHECK'):
@@ -612,8 +631,8 @@ class Coordinator:
                                          'VERIFYING' if outcome=='CANDIDATE' else 'WORKING',candidate_sha=sha)
                 if updated:
                     with self.store.transaction() as db:
-                        db.execute('UPDATE exec_plan_runs SET worker_result=NULL WHERE repo=? AND plan_id=? AND generation=?',
-                                   (repo,identity,generation))
+                        db.execute('UPDATE exec_plan_runs SET worker_result=NULL,published=MAX(published,?) '
+                                   'WHERE repo=? AND plan_id=? AND generation=?',(self.distributed,repo,identity,generation))
                 if plan['request_kind']=='unblock':
                     self.store.finish_request(repo,identity,plan['request_id'],'차단 재평가 후 재개가 확인됐습니다.')
             else:
@@ -644,12 +663,13 @@ class Coordinator:
             return self.block(plan,f'동일 후보와 입력에서 {stage} 실패 반복: {evidence}')
         if self.store.apply(repo,identity,generation,input_fingerprint,plan['status'],'REVIEWING' if passed else 'WORKING',
                             stage=stage,success=passed,evidence=evidence):
-            if passed:
-                completed.add((repo,identity,input_fingerprint))
-            else:
+            if not passed:
                 self.retry(repo,identity,evidence)
+            elif not self.distributed:
+                completed.add((repo,identity,input_fingerprint))
 
     def run(self,selected=None):
+        self.planned_inputs.clear()
         projects = self.store.rows('SELECT * FROM projects WHERE enabled=1 ORDER BY repo')
         if selected:
             projects = [project for project in projects if project['repo'] in selected]

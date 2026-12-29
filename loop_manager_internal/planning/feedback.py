@@ -146,7 +146,7 @@ def call(store,github,agent,project,scope,role,path,prompt,*,fingerprint=None,**
     if (not pending and isinstance(note,dict) and type(note.get('pr')) is int and note['pr'] in targets
             and note.get('kind') in ('CORRECTION','SUGGESTION','USER_DECISION')
             and all(isinstance(note.get(k),str) and note[k].strip() for k in ('basis','message'))):
-        repeated=send(store,github,scope,role,targets[note['pr']],note,guard)
+        repeated=send(store,github,scope,role,targets[note['pr']],note,guard) if github is not None else None
         if repeated is False:
             return result
         if repeated or note['kind']=='USER_DECISION':

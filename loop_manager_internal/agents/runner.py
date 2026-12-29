@@ -143,6 +143,7 @@ def decision(message: str,role: Role) -> PlannerDecision | WorkerDecision | Revi
 class Agent:
     def __init__(self,store,state_dir,runtime_root,settings):
         self.store,self.state_dir,self.root,self.settings = store,Path(state_dir),Path(runtime_root),settings
+        self.before_call = None
 
     def call(self,project,scope,role: Role,worktree,prompt,*,generation=None,complexity='medium',risk='medium',
              documents=None,review=None,recheck: Recheck | None=None,guard=None,require_session=False,
@@ -191,6 +192,8 @@ class Agent:
             prompt+='\n\n'+extra
         invocation = uuid.uuid4().hex
         request=Request(invocation,target,role,Path(worktree),self.state_dir,guidance,prompt,session)
+        if self.before_call:
+            self.before_call()
         with self.store.transaction() as db:
             if not guard.current(db):
                 return AgentFailure('STALE','호출 입력이 변경됐습니다.')

@@ -1,7 +1,7 @@
 """신규 단일 WAL 저장소. 실행 단계와 외부 작업의 의도를 분리한다."""
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import json
 from pathlib import Path
 import sqlite3
@@ -10,7 +10,7 @@ import uuid
 
 
 APPLICATION_ID = 0x4C4D5231
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 STATUSES = ('READY', 'WORKING', 'VERIFYING', 'REVIEWING', 'PR_OPEN',
             'BLOCKED', 'CANCELLED', 'MERGED')
 TERMINAL = ('CANCELLED', 'MERGED')
@@ -270,7 +270,7 @@ class Store:
         db.execute('INSERT INTO notification_outbox(event_key,repo,scope,payload,silent) VALUES(?,?,?,?,?) '
                    'ON CONFLICT(event_key) DO NOTHING', (event_key,repo,scope,redact_secrets(message),int(silent)))
 
-    def request(self, repo, plan_id, kind):
+    def request(self, repo, plan_id, kind, *, reserve_only=False):
         if kind not in ('unblock','manual_start','manual_complete'):
             raise ValueError('지원하지 않는 G 요청입니다.')
         with self.transaction() as db:
@@ -301,6 +301,9 @@ class Store:
             if kind == 'manual_complete' and row['manual_mode'] != 'MANUAL_WORKING':
                 raise StateError('수동 Git 준비가 완료되지 않았습니다.')
             request_id = uuid.uuid4().hex
+            if reserve_only and kind=='manual_start':
+                db.execute("UPDATE exec_plan_runs SET manual_mode='MANUAL_WORKING' WHERE repo=? AND plan_id=?",(repo,plan_id))
+                return request_id
             db.execute('UPDATE exec_plan_runs SET request_id=?,request_kind=?,feedback_mode=?,request_result=NULL,'
                        'request_sequence=request_sequence+1,request_generation=generation,manual_mode=CASE WHEN ? THEN ? ELSE manual_mode END '
                        'WHERE repo=? AND plan_id=? AND generation=?',
@@ -327,8 +330,8 @@ class Store:
                    (result,feedback,manual_mode,worktree,repo,plan_id,request_id))
         return True
 
-    def claim(self, repo, plan_id, expected_status, next_status, fingerprint):
-        with self.transaction() as db:
+    def claim(self, repo, plan_id, expected_status, next_status, fingerprint, *, transaction=None):
+        with (self.transaction() if transaction is None else nullcontext(transaction)) as db:
             if not db.execute('SELECT 1 FROM projects WHERE repo=? AND enabled=1',(repo,)).fetchone():
                 return None
             if db.execute("SELECT 1 FROM pause_scopes WHERE repo IN ('*',?) AND paused=1", (repo,)).fetchone():

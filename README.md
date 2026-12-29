@@ -1,6 +1,6 @@
 # Loop Manager
 
-Requirement에서 계획 PR을 제안하고, base에 확정된 ExecPlan을 Worker → 필수 Verify → Reviewer → 구현 PR로 처리한다. 최종 Merge와 중요한 제품 결정은 사용자가 맡는다. 외부 스케줄러에서 실행하며 SQLite·원격 Git·GitHub로 중단된 작업을 재관측한다.
+Requirement에서 계획 PR을 제안하고, base에 확정된 ExecPlan을 Worker → 필수 Verify → Reviewer → 구현 PR로 처리한다. 최종 Merge와 중요한 제품 결정은 사용자가 맡는다. 상시 실행 [Master와 Node](docs/OPERATIONS.md#상시-실행과-node-연결) 또는 기존 일회 실행을 사용하며 SQLite·원격 Git·GitHub로 중단된 작업을 재관측한다.
 
 환경별 AI 한도는 `max_workers`, 프로젝트별 Worker는 하나, 환경별 Verify는 하나다. 독립 G의 서로 다른 단계는 겹쳐 실행한다. 자동 유지보수 작업은 생성하지 않는다.
 
@@ -58,7 +58,11 @@ gh skill install gamjaa/loop-manager product-design --agent claude-code --scope 
 
 `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, 필요한 상세 설계, 활성 `docs/requirements/*.md`를 작성해 원격 base에 commit·push한다. Planner의 `docs/plans/*.md`는 계획 PR을 검토·Merge한 뒤 실행한다. 사용자가 base에 직접 반영한 유효한 G도 실행하며 `draft: true`인 G는 제외한다. 필수 검증 명령은 프로젝트가 제공한다. [Verify 계약](docs/VERIFY.md)
 
-## 명령
+## 상시 실행
+
+[운영 안내](docs/OPERATIONS.md#상시-실행과-node-연결)에 따라 전용 상태 경로와 인증 토큰을 준비한다. `python loop_manager.py master`는 기본으로 로컬 Node를 포함한다. 원격 실행기는 `python loop_manager.py node <이름>`으로 연결한다. 수동 예약은 작업 브랜치 이름을 반환한다.
+
+## 기존 일회 실행 명령
 
 아래 `python`은 `.venv`의 Python이다. Windows는 `.venv\Scripts\python.exe`, POSIX는 `.venv/bin/python`을 사용한다.
 
@@ -85,7 +89,7 @@ base 생략 시 등록 checkout의 `origin/HEAD`를 사용한다. 프로젝트 �
 
 `manual start`가 반환한 경로에서 구현·commit·push한 뒤 `manual complete`를 접수하면 같은 G의 Verify·Reviewer·PR을 진행한다. 검증 생략 옵션은 없다. 접수만 반환한 명령은 상태 조회와 Telegram에서 최종 결과를 확인한다.
 
-## 운영 경계
+## 기존 일회 실행의 운영 경계
 
 실행 코드는 자신의 등록 원격 base에서 선택한 정확한 SHA다. 자신의 등록이 없으면 origin 기본 브랜치를 사용한다. 사용자 checkout이나 G 작업 공간을 실행 코드 원본으로 사용하지 않는다. 최초 전환은 새 runtime을 해당 원격 base에 반영한 뒤 수행한다.
 

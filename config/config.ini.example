@@ -2,7 +2,7 @@
 [loop]
 ; all (기본값), planner, executor
 mode = all
-; Planner·Worker·Reviewer 공통 AI 한도. 프로젝트 Worker 1, 전역 Verify 1은 고정이다.
+; 상시 실행은 Node별 AI 슬롯 및 공용 계정 기본 한도. Verify는 Node당 하나다.
 max_workers = 3
 verify_timeout_seconds = 600
 

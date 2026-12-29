@@ -2,6 +2,8 @@
 
 > **문서 상태 — 현재 제품 정책.** 재구현의 동작 기준이다. 신규 설치·기존 상태 전환과 실환경 확인 범위는 [운영 안내](OPERATIONS.md)를 따른다.
 
+> **상시 실행** — [멀티 노드 정책](design/multi-node.md)을 적용한다. 단독 실행은 Master의 로컬 Node를 사용한다. 수동 개발은 Master에 예약하고 사용자가 직접 Push한 뒤 제출한다. 아래의 외부 스케줄러·고정 역할·CLI 직접 Git 준비 규칙은 기존 일회 실행에만 적용한다.
+
 ## Summary
 
 Loop Manager는 사용자가 작성한 Requirement에서 AI Planner가 필요한 ExecPlan을 도출하고, 확정된 작업을 Worker·Verify·Reviewer로 구현·검토한 뒤 GitHub Pull Request를 생성하는 개발 자동화 도구다.
