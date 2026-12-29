@@ -158,6 +158,7 @@ def decision(message,role):
 class Agent:
     def __init__(self,store,state_dir,runtime_root,settings):
         self.store,self.state_dir,self.root,self.settings = store,Path(state_dir),Path(runtime_root),settings
+        self.before_call = None
 
     def call(self,project,scope,role,worktree,prompt,*,generation=None,complexity='medium',risk='medium',
              documents=None,review=None,recheck=None):
@@ -206,6 +207,8 @@ class Agent:
         auth = home/auth_name
         reuse_auth(source,auth)
         environment[variable] = str(home)
+        if self.before_call:
+            self.before_call()
         with self.store.transaction() as db:
             db.execute('INSERT INTO agent_calls(invocation_id,repo,scope,role,provider,model,instruction_hash,generation,created_at) '
                        'VALUES(?,?,?,?,?,?,?,?,?)',

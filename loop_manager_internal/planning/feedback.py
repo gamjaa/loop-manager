@@ -132,7 +132,7 @@ def call(store,github,agent,project,scope,role,path,prompt,**kwargs):
         for item in pending:
             db.execute("UPDATE external_jobs SET state='OBSERVED',remote_result=NULL WHERE job_key=?",(item['job_key'],))
     note=result.decision.get('feedback')
-    if not pending and isinstance(note,dict) and type(note.get('pr')) is int and note['pr'] in targets:
+    if github is not None and not pending and isinstance(note,dict) and type(note.get('pr')) is int and note['pr'] in targets:
         repeated=send(store,github,scope,role,targets[note['pr']],note)
         if repeated:
             result.decision.update(result='UNRESOLVED' if planning else 'USER_DECISION',evidence=repeated)

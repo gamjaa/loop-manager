@@ -1,6 +1,58 @@
 # 운영 안내
 
-이 문서는 현재 배포 방식의 실행 절차를 다룬다. [멀티 노드 전환과 복구](design/multi-node.md#전환과-복구)는 구현 전 설계이며 현재 설치에 적용하지 않는다.
+## 상시 실행과 Node 연결
+
+[멀티 노드 설계](design/multi-node.md)에 따라 같은 버전의 코드와 각 환경의 `config/config.ini`를 준비한다. 기존 스케줄러와 실행을 중지하고 미게시 변경을 보존한다. 스키마 3 전용 새 상태 경로를 사용한다. 이전 DB는 자동 이관하지 않는다. 아래 예시에서 Python은 설치한 실행 환경의 Python으로 바꾼다.
+
+1. Master 프로세스에만 32자 이상의 임의 ASCII 문자열을 `LOOP_MASTER_TOKEN`으로 설정한다. 관리 CLI에서도 이 값을 사용한다. 토큰을 명령행이나 저장소에 기록하지 않는다. Master에 Git과 GitHub CLI를 인증한다. Master는 관리 PR과 원격 담당 기록을 갱신한다. 각 Node는 담당 브랜치에 Push할 수 있어야 하며 보관을 맡는 Node에는 base Push 권한도 필요하다.
+2. `python loop_manager.py --state-dir ./master-state master`로 시작한다. 기본 주소는 `127.0.0.1:8766`이며 로컬 Node 이름은 `local`이다. 원격에서 연결하려면 `--listen <Master의 Tailscale IP>`를 사용한다. 평문 HTTP이므로 공용 인터페이스에 노출하지 않는다. `--no-local`은 로컬 Agent·Verify 배정을 끈다.
+3. 별도 관리 터미널에서 `LOOP_MASTER_URL=http://<바인딩한 주소>:8766`과 관리 토큰을 설정한다. `python loop_manager.py add /path/to/project --base main --provider codex`로 등록한다. 경로는 **Master의 checkout**이다. 이후 조회·제어에는 `owner/repo`를 사용한다. 기존 원격 소유자가 있으면 이전 실행 중지를 확인하고 아래 [역할 인수](#역할-설정과-인수) 절차로 Master가 양쪽을 인수한다. 로컬 인수 명령은 URL을 설정하지 않은 터미널에서 Master 종료 후 동일 상태 경로로 실행한다.
+4. 원격 실행이 필요하면 관리 CLI에서 `python loop_manager.py nodes register build`를 실행한다. 반환된 토큰은 해당 Node의 `LOOP_NODE_TOKEN`에만 보관한다. Node에는 관리 토큰을 전달하지 않는다. Node에서 Master URL, Git과 AI 인증, 빌드 환경을 준비한 뒤 `python loop_manager.py node build`를 실행한다. 같은 이름은 한 설치에서만 사용한다. 프로젝트별로 적어도 하나의 허용 Node가 보관 역할(`archive`)을 수행하도록 설정한다.
+5. `python loop_manager.py nodes`와 `python loop_manager.py status`로 접속과 배정을 확인한다. 프로토콜이나 코드·지침 지문이 다르면 배정하지 않는다. 코드·설정 변경은 작업을 반환한 뒤 서비스를 재시작해 반영한다.
+
+### 배정 정책 예시
+
+Master의 설정에서 프로젝트별로 허용 목록과 선호 순서, Worker 수, 실행 환경을 지정한다. 선택한 Node에서 G의 Worker·Verify·Reviewer를 모두 실행할 수 있어야 한다. OS 이름은 소문자 `windows`, `linux`, `darwin` 등을 사용한다. 도구 목록은 설치 상태에 맞게 직접 선언한다.
+
+```ini
+[owner/repo]
+nodes = local build
+prefer = build local
+workers = 1
+tools = git
+
+[owner/repo/G-001]
+os = linux
+tools = java
+
+[node:build]
+codex = personal
+
+[node:local]
+codex = personal
+
+[accounts]
+codex/personal = 2
+```
+
+각 Node의 설정에는 실행할 역할·도구·Provider를 지정한다. 로컬 Node 설정은 Master 설정의 `[node:local]`에 둔다. `[loop]`의 `max_workers`는 Node의 AI 동시 실행 한도다. 계정 그룹을 생략한 Node들은 Provider별 `default` 그룹을 공유한다.
+
+```ini
+[node:build]
+roles = planner worker verify reviewer archive
+tools = git java
+providers = codex
+```
+
+### 제어와 복구
+
+- `nodes pause build`, `nodes resume build`, `nodes drain build`로 배정을 제어한다. Drain 후 남은 지정과 실행을 확인하고 `nodes remove build`로 해제한다. Heartbeat는 기본 3초 간격이며 권한은 30초 동안 유효하다. 기한이 지나도 기존 예약은 보존한다.
+- `status`의 `assignments`에서 지정한 Node의 대기 사유(`wait_reason`)를 확인한다. Drain 중 최초 후보 재점검까지 마친 뒤에도 미게시 작업이 남으면 자동 인계를 보류한다. `logs`와 원격 브랜치를 확인하고 기존 Node에서 마무리하려면 `nodes resume build`를 실행한다.
+- `assign owner/repo G-001 build`로 지정하거나 `assign owner/repo G-001 auto`로 지정을 해제한다. 기존 담당자가 있으면 먼저 Drain한다. 영구 장애 등으로 인계가 불가능할 때에만 기존 실행·Push 중지와 원격 보존을 직접 확인하고 `--confirmed-stopped`를 사용한다. R도 같은 방식으로 지정할 수 있다.
+- `manual start owner/repo G-001`은 G를 예약하고 브랜치 이름을 반환한다. 사용자가 해당 브랜치에 직접 Push한 뒤 `manual complete owner/repo G-001`로 제출한다. Node 없이 개발할 수 있고 검증 시점에만 실행 환경이 필요하다.
+- Master 호스트에서 `python loop_manager.py --state-dir ./master-state backup ./master-backup.db`를 실행한다. 복원은 기존 실행과 쓰기를 중지한 뒤 `python loop_manager.py --state-dir ./fresh-state restore ./master-backup.db --confirmed-stopped`로 진행한다. 기존 파일을 덮어쓰지 않는다. 새 상태 경로에서 Master를 시작하고 원격 소유권을 확인한다. Node를 다시 등록하고 이전 보고 파일·미게시 작업과 Git 상태를 대조한 뒤 `resume`한다. 복원된 DB는 전체 일시정지 상태다.
+
+아래의 일회 실행·직접 DB 명령과 고정 역할 설정은 별도 상태 경로에서 사용하는 기존 방식이다.
 
 ## 인증과 실행 조건
 

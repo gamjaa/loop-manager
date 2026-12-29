@@ -251,7 +251,7 @@ def link_sources(store,repo,path,snapshot,source,reuses):
     return linked
 
 
-def proposal(store,repository,github,agent,snapshot,identity,reason):
+def proposal(store,repository,github,agent,snapshot,identity,reason,*,node_only=False):
     repo = repository.repo
     source = snapshot.requirements[identity]['document']
     rows = store.rows("SELECT * FROM managed_prs WHERE repo=? AND kind='planning' "
@@ -260,7 +260,7 @@ def proposal(store,repository,github,agent,snapshot,identity,reason):
     requirement=store.rows('SELECT * FROM requirement_states WHERE repo=? AND requirement_id=?',(repo,identity))[0]
     for row in rows:
         if row['state']=='MERGED':
-            if feedback.receive(store,github,{'number':row['pr_number'],'head':{'sha':row['head_sha']}},identity):
+            if not node_only and feedback.receive(store,github,{'number':row['pr_number'],'head':{'sha':row['head_sha']}},identity):
                 return False
             break
     if requirement['judgment']=='USER_DECISION' and requirement['judgment_revision']==source.oid:
@@ -357,6 +357,8 @@ def proposal(store,repository,github,agent,snapshot,identity,reason):
     if result.kind!='SUCCESS':
         raise GitError(f'Planner {result.kind}: {result.message}')
     outcome = result.decision
+    if node_only and outcome['result']=='UNRESOLVED':
+        return outcome
     if outcome['result']=='UNRESOLVED':
         with store.transaction() as db:
             db.execute("UPDATE requirement_states SET judgment='UNRESOLVED',judgment_revision=?,evidence=? "
@@ -412,6 +414,8 @@ def proposal(store,repository,github,agent,snapshot,identity,reason):
         existing=set(reuses)|{item['id'] for item in associated if item['id'] in snapshot.plans
                               and store.plan(repo,item['id'])['status'] not in TERMINAL}
         if existing:
+            if node_only:
+                return dict(outcome,result='WAITING',reuses=sorted(existing))
             with store.transaction() as db:
                 db.execute("UPDATE requirement_states SET last_planned_source_oid=?,last_planned_base_sha=?,judgment='WAITING',evidence=? "
                            'WHERE repo=? AND requirement_id=?',(source.oid,snapshot.revision,
@@ -430,6 +434,8 @@ def proposal(store,repository,github,agent,snapshot,identity,reason):
         if ((current!=snapshot.revision and not repository.archive_only(snapshot.revision,current)) or identity not in current_catalog.requirements
                 or current_catalog.requirements[identity]['document'].oid!=source.oid):
             raise GitError('완료 판단 중 Requirement가 바뀌었습니다.')
+        if node_only:
+            return dict(outcome,head=pr_head)
         if opened:
             with store.transaction() as db:
                 db.execute("UPDATE requirement_states SET judgment='CLOSING',judgment_revision=?,evidence=? "
@@ -464,6 +470,8 @@ def proposal(store,repository,github,agent,snapshot,identity,reason):
         body += f'\n\n- {item["id"]}: {item["title"]}'+(' (사용자 판단 필요)' if item['draft'] else '')
         if item['draft']:
             body += '\n'+item['document'].text.split('## Draft Decision',1)[-1]
+    if node_only:
+        return dict(outcome,branch=branch,head=candidate_sha,plan_ids=plan_ids,source_links=source_links)
     body += '\n\n'+usage_body(store,repo,identity)
     pull = github.ensure_pull(branch,repository.base,f'{identity} 계획: {snapshot.requirements[identity]["title"]}',body,draft=draft)
     if pull['head']['sha']!=candidate_sha:

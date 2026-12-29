@@ -130,19 +130,19 @@ def sessions(store,state_dir,repo,scope):
         db.execute("DELETE FROM external_jobs WHERE repo=? AND kind IN ('context','recheck') AND target=?",(repo,scope))
 
 
-def complete(store,repository,github,snapshot,*,mode='all'):
+def complete(store,repository,github,snapshot,*,mode='all',archives=None):
     repo = repository.repo
     failures = []
     if mode!='planner':
-        finish_plans(store,repository,github,snapshot,failures)
+        finish_plans(store,repository,github,snapshot,failures,archives)
     if mode!='executor':
-        finish_requirements(store,repository,github,snapshot,failures)
+        finish_requirements(store,repository,github,snapshot,failures,archives)
     for job in store.rows("SELECT * FROM external_jobs WHERE repo=? AND kind='cleanup'",(repo,)):
         repository.defer_cleanup(job['remote_result'],job['target'])
     return failures
 
 
-def finish_plans(store,repository,github,snapshot,failures):
+def finish_plans(store,repository,github,snapshot,failures,archives):
     repo=repository.repo
     for plan in store.rows("SELECT p.*,r.worktree,r.candidate_sha FROM exec_plans p JOIN exec_plan_runs r USING(repo,plan_id) "
                             "WHERE repo=? AND status IN ('MERGED','CANCELLED')",(repo,)):
@@ -151,6 +151,9 @@ def finish_plans(store,repository,github,snapshot,failures):
             if running(store,repo,identity):
                 continue
             if plan['status']=='MERGED' and identity in snapshot.plans:
+                if archives is not None:
+                    archives.append((identity,'archive',None))
+                    continue
                 archive(store,repository,'plan',identity,snapshot.plans[identity]['document'])
             if plan['status']=='CANCELLED':
                 prs = store.rows("SELECT * FROM managed_prs WHERE repo=? AND kind='implementation' AND state='OPEN'",(repo,))
@@ -197,7 +200,7 @@ def finish_plans(store,repository,github,snapshot,failures):
             failures.append(f'{identity} 후속 정리: {error}')
 
 
-def finish_requirements(store,repository,github,snapshot,failures):
+def finish_requirements(store,repository,github,snapshot,failures,archives):
     repo=repository.repo
     for row in store.rows("SELECT * FROM requirement_states WHERE repo=? AND judgment='SATISFIED'",(repo,)):
         identity = row['requirement_id']
@@ -210,6 +213,13 @@ def finish_requirements(store,repository,github,snapshot,failures):
                     continue
                 judgment=json.loads(row['judgment_revision'] or 'null')
                 if not isinstance(judgment,list) or len(judgment)!=2 or judgment[0]!=source.oid:
+                    continue
+                if archives is not None:
+                    if judgment[1]!=snapshot.revision and not repository.archive_only(judgment[1],snapshot.revision):
+                        with store.transaction() as db:
+                            db.execute("UPDATE requirement_states SET judgment='REPLAN' WHERE repo=? AND requirement_id=?",(repo,identity))
+                    else:
+                        archives.append((identity,'archive',judgment[1]))
                     continue
                 archive(store,repository,'requirement',identity,source,judgment[1])
             elif identity not in snapshot.archived_requirements:

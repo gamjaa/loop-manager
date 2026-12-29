@@ -1,5 +1,6 @@
 """즉시 CLI와 원격 runtime 실행의 조립 경계."""
 import argparse
+import os
 import configparser
 from pathlib import Path
 import sqlite3
@@ -23,6 +24,18 @@ def main(argv=None, *, root=None):
     store=Store(state/'loop-manager.db')
     configuration=Path(args.config).expanduser().resolve() if args.config else root/'config/config.ini'
     try:
+        if args.command in ('backup','restore'):
+            from loop_manager_internal.application.cluster import copy_database
+            copy_database(store,args.database,args.command=='restore')
+            return 0
+        if args.command in ('master','node','nodes','assign') or os.environ.get('LOOP_MASTER_URL'):
+            if args.command in ('master','node'):
+                execution_path.apply_execution_path(root)
+            from loop_manager_internal.application.cluster import dispatch
+            return dispatch(args,store,state,root,configuration)
+        if store.path.is_file() and args.command not in ('init','owners','takeover') and store.rows(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='assignments'"):
+            raise StateError('Master DB입니다. LOOP_MASTER_URL과 LOOP_MASTER_TOKEN을 지정하세요.')
         if args.command in ('run','status','manual','unblock','owners','takeover'):
             from loop_manager_internal.config.settings import execution_mode
             values=configparser.ConfigParser(interpolation=None)
