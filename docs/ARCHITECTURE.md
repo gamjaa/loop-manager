@@ -11,7 +11,7 @@ Loop Manager는 외부 스케줄러가 호출하는 Python 프로그램이다. M
 | 책임 | 구성 요소 |
 |---|---|
 | 원격 문서·PR 변경 관측, Git revision 비교 | Observer / Catalog |
-| 요구 분석·ExecPlan 생성·계획 PR 갱신 | Planner / Planning |
+| 요구 분석·Task 생성·계획 PR 갱신 | Planner / Planning |
 | G별 구현·관련 테스트·교정 | Worker / Execution |
 | 프로젝트 필수 검증 및 결과 확인 | Verify Runner |
 | 후보·명세·검증 근거에 대한 독립 판정 | Reviewer |
@@ -26,17 +26,17 @@ Loop Manager는 외부 스케줄러가 호출하는 Python 프로그램이다. M
 
 이 표는 논리적 책임이며 구성 요소마다 클래스·패키지·별도 저장소 계층을 만드는 요구는 아니다. 공통 안전 조건은 실제 파일 변경·원격 게시·삭제 경계에서 한 번씩 확인한다.
 
-**정보 원본:** 활성 Requirement·ExecPlan은 원격 base, 실제 코드와 작업물은 Git, PR의 Open·Merged·Draft·충돌 상태는 GitHub, 실제 실행 결과·진행 상태는 메인 SQLite가 기준이다. CLI의 요청 표식은 **후속 작업 의도**이며 실행 성공이 아니다. 모든 실행·CLI 상태는 동일 SQLite의 명시된 테이블에서 확인한다. SQLite 값만으로 GitHub의 Merge나 원격 게시 성공을 추정하지 않는다.
+**정보 원본:** 활성 Requirement·Task는 원격 base, 실제 코드와 작업물은 Git, PR의 Open·Merged·Draft·충돌 상태는 GitHub, 실제 실행 결과·진행 상태는 메인 SQLite가 기준이다. CLI의 요청 표식은 **후속 작업 의도**이며 실행 성공이 아니다. 모든 실행·CLI 상태는 동일 SQLite의 명시된 테이블에서 확인한다. SQLite 값만으로 GitHub의 Merge나 원격 게시 성공을 추정하지 않는다.
 
 ## 2. 문서와 변경 감지
 
 Repository는 Git 트리에서 일반 문서의 blob ID를 모아 `git cat-file --batch`로 읽는다. 응답의 ID·유형·바이트 길이와 구분자를 검증하고 불완전한 조회는 반영하지 않는다. 마지막 revision의 Catalog만 메모리에 보관하며 동기화 중 추가되는 오류는 관측별로 분리한다. 원래 경로와 이름이 일치하는 보관 R은 같은 트리에서 연결하고 이름 변경·철회 등 직접 복원할 수 없는 경로만 Git 이력에서 확인한다.
 
-원격 base의 `docs/PRODUCT.md`·`docs/ARCHITECTURE.md`와 `docs/design/` 바로 아래의 일반 `.md` 파일을 같은 설계 문서 집합으로 관리한다. 폴더가 없거나 비어 있으면 상세 설계는 0개다. 상세 설계는 별도 ID나 색인 없이 경로로 식별한다. 각 경로와 blob ID를 정렬해 작업 정의와 Verify·Review 입력 지문에 포함한다. 추가·삭제·이름 변경·본문 수정 시 미완료 작업의 세대를 갱신하고 이전 입력의 결과를 재사용하지 않는다.
+원격 base의 `docs/PRODUCT.md`·`docs/ARCHITECTURE.md`와 `docs/design/` 바로 아래의 일반 `.md` 파일을 같은 설계 문서 집합으로 관리한다. 폴더가 없거나 비어 있으면 Domain 문서는 0개다. Domain 문서는 별도 ID나 색인 없이 경로로 식별한다. 각 경로와 blob ID를 정렬해 작업 정의와 Verify·Review 입력 지문에 포함한다. 추가·삭제·이름 변경·본문 수정 시 미완료 작업의 세대를 갱신하고 이전 입력의 결과를 재사용하지 않는다.
 
-Requirement는 `R-xxx`, ExecPlan은 `G-xxx` ID로 식별한다. 활성 문서는 `docs/requirements/`와 `docs/plans/`, 완료 문서는 각 `archive/`에 둔다. 파일 이름·경로 변경과 보관 이동은 삭제로 취급하지 않는다. 동일 ID 중복, 잘못된 frontmatter, 존재하지 않는 dependency와 순환 참조는 해당 문서·작업의 유효성 오류로 기록한다.
+Requirement는 `R-xxx`, Task는 `G-xxx` ID로 식별한다. 활성 문서는 `docs/requirements/`와 `docs/plans/`, 완료 문서는 각 `archive/`에 둔다. 파일 이름·경로 변경과 보관 이동은 삭제로 취급하지 않는다. 동일 ID 중복, 잘못된 frontmatter, 존재하지 않는 dependency와 순환 참조는 해당 문서·작업의 유효성 오류로 기록한다.
 
-ExecPlan은 [PLANS.md](PLANS.md)에 정의된 `id`, `title`, `sources`, `depends_on`, `complexity`, `risk`, `priority` 필드를 사용한다. `priority`가 없는 문서는 `normal`로 해석한다. 세션·실행 상태·검증 결과는 본문 metadata에 넣지 않는다.
+Task는 [PLANS.md](PLANS.md)에 정의된 `id`, `title`, `sources`, `depends_on`, `complexity`, `risk`, `priority` 필드를 사용한다. `priority`가 없는 문서는 `normal`로 해석한다. 세션·실행 상태·검증 결과는 본문 metadata에 넣지 않는다.
 
 Planner는 활성 Requirement의 목표와 Acceptance Criteria를 비교한다. 실제로 상충하는 조건은 **R-ID가 높은 활성 Requirement의 해당 규칙만 우선**하며, 다른 조건은 보존한다. 적용 범위가 불확실하면 사용자 판단을 요청한다. Git 수정 시각이나 `blame`은 정책 우선순위가 아니다.
 
@@ -121,11 +121,11 @@ Planner는 **계획 평가를 시작한 Requirement를 주 R-ID**로 확정한�
 
 G 정의·Requirement 변경은 영향받은 현재 실행에 반영한다. 이미 열린 구현 PR에서 추가 작업이 필요하면 Draft 전환을 확인한 뒤 Worker·Verify·Reviewer를 다시 수행한다. 완료된 G는 수정으로 소급 미완료 처리하지 않는다.
 
-제품 결정이 불명확한 계획은 **`draft: true`와 `Draft Decision`의 Question·Facts·Options·Impact**로 기록하고 그 G를 실행하지 않는다. 동일 계획 PR의 다른 미확정 G도 Merge 전에는 실행하지 않으며, base에 확정된 독립 G는 계속 진행한다. 사용자 답변 또는 문서 수정으로 미결정 사항이 해소되면 기존 G를 갱신한다. ExecPlan의 draft 선언과 GitHub Draft PR은 별개 정보지만, 계획 PR의 Draft 여부는 포함된 미해결 draft G로 결정한다. 계획 PR 등록 알림에는 draft G-ID·제목·질문을 포함한다.
+제품 결정이 불명확한 계획은 **`draft: true`와 `Draft Decision`의 Question·Facts·Options·Impact**로 기록하고 그 G를 실행하지 않는다. 동일 계획 PR의 다른 미확정 G도 Merge 전에는 실행하지 않으며, base에 확정된 독립 G는 계속 진행한다. 사용자 답변 또는 문서 수정으로 미결정 사항이 해소되면 기존 G를 갱신한다. Task의 draft 선언과 GitHub Draft PR은 별개 정보지만, 계획 PR의 Draft 여부는 포함된 미해결 draft G로 결정한다. 계획 PR 등록 알림에는 draft G-ID·제목·질문을 포함한다.
 
 ### 불필요해진 계획 PR과 Requirement 완료
 
-Planner가 최신 R 전체 Acceptance Criteria, 실제 코드·테스트와 이미 확정된 G를 대조하여 **해당 R의 모든 제안 ExecPlan이 불필요하고 남은 목표도 충족됐다고 확정**하면, 기존 미Merge 계획 PR을 Close하고 해당 R의 Archive를 후속 게시한다. **Close 직전 원격 PR의 최신 head/base 및 PR에만 있는 사용자 편집을 다시 확인**하고, 해당 편집이 R·G 판단에 영향을 주면 그 내용을 포함해 재평가한다. 미Merge 사용자 변경은 원격 PR·커밋·브랜치에 보존하고 자동 삭제하지 않는다. 다른 변경이 현재 기준을 바꾸었거나 충족 여부가 불확실하면 Close·Archive를 보류한다. G가 0개라는 사실만으로 완료를 추정하지 않는다.
+Planner가 최신 R 전체 Acceptance Criteria, 실제 코드·테스트와 이미 확정된 G를 대조하여 **해당 R의 모든 제안 Task가 불필요하고 남은 목표도 충족됐다고 확정**하면, 기존 미Merge 계획 PR을 Close하고 해당 R의 Archive를 후속 게시한다. **Close 직전 원격 PR의 최신 head/base 및 PR에만 있는 사용자 편집을 다시 확인**하고, 해당 편집이 R·G 판단에 영향을 주면 그 내용을 포함해 재평가한다. 미Merge 사용자 변경은 원격 PR·커밋·브랜치에 보존하고 자동 삭제하지 않는다. 다른 변경이 현재 기준을 바꾸었거나 충족 여부가 불확실하면 Close·Archive를 보류한다. G가 0개라는 사실만으로 완료를 추정하지 않는다.
 
 PR Close 이후 Archive 게시 전에 중단되면 원격 PR의 Closed 상태·R의 최신 입력·완료 판단과 사용자 편집의 보존 여부를 확인하고 **Archive만 재시도**한다. 동일 입력으로 계획 PR을 다시 만들지 않는다. PR Close와 Archive는 외부 효과 기록에 결합하되, 이미 완료한 효과를 재실행하지 않는다. 판단 불충분·미충족·미해결 draft라면 계획 PR을 자동 Close하거나 R을 Archive하지 않고 해당 판단·계획 보완을 이어간다.
 
@@ -139,7 +139,7 @@ R의 최종 충족 판단은 같은 `requirement_states`의 결과·근거로 �
 
 ### Planner 실행 조건
 
-Planner는 최초 계획, 활성 Requirement의 추가·수정·삭제, draft 질문 해소, 관련 G가 모두 소진된 Requirement의 최종 조건 확인에 필요한 경우만 실행한다. **상세 설계를 포함한 설계 문서·ExecPlan만의 변경과 코드·base SHA 변경은 독립적인 Planner 실행 사유가 아니다.** 완료 확인은 해당 R의 관련 작업을 소진한 시점에 수행하고 유효한 근거가 있으면 반복하지 않는다.
+Planner는 최초 계획, 활성 Requirement의 추가·수정·삭제, draft 질문 해소, 관련 G가 모두 소진된 Requirement의 최종 조건 확인에 필요한 경우만 실행한다. **현재 제품 문서·Task만의 변경과 코드·base SHA 변경은 독립적인 Planner 실행 사유가 아니다.** 완료 확인은 해당 R의 관련 작업을 소진한 시점에 수행하고 유효한 근거가 있으면 반복하지 않는다.
 
 ### 수동 개발·제출
 
@@ -164,7 +164,7 @@ Coordinator는 명세·계획 갱신, 기존 진행·교정·복구, 신규 G, P
 
 Worker·Reviewer는 전역 공통 AI 한도, Verify는 독립된 전역 1개 한도를 사용한다. 한 프로젝트의 Worker는 기본적으로 1개이며 그 Worker가 Verify에 들어가면 다른 독립 G의 Worker를 시작할 수 있다. 자원을 실제 사용하지 않는 PR Merge 대기·사용자 판단·재시도는 슬롯을 점유하지 않는다.
 
-ExecPlan 실행 단계는 `exec_plans.status`의 `READY`, `WORKING`, `VERIFYING`, `REVIEWING`, `PR_OPEN`, `BLOCKED`, `CANCELLED`, `MERGED`로만 관리한다. 재시도·순번 대기는 `exec_plan_runs.retry_after`와 대기 사유로 표시한다. GitHub의 PR Open·Draft·Ready·Merged는 별도 관측 상태다. 재작업 중 `PR_OPEN`이었던 G가 다시 `WORKING`에 들어가도 동일 PR을 계속 연결한다.
+Task 실행 단계는 `exec_plans.status`의 `READY`, `WORKING`, `VERIFYING`, `REVIEWING`, `PR_OPEN`, `BLOCKED`, `CANCELLED`, `MERGED`로만 관리한다. 재시도·순번 대기는 `exec_plan_runs.retry_after`와 대기 사유로 표시한다. GitHub의 PR Open·Draft·Ready·Merged는 별도 관측 상태다. 재작업 중 `PR_OPEN`이었던 G가 다시 `WORKING`에 들어가도 동일 PR을 계속 연결한다.
 
 모든 Agent·Verify·게시 후보는 `(repo, plan_id, generation, input_fingerprint)`에 결합한다. 새 주기나 취소 이후 늦게 도착한 결과는 CAS 방식의 현재 주기 검사를 통과하지 못하면 상태를 변경하지 않는다. **Worktree 소유권·전체 Git snapshot의 증명 실패는 단독 BLOCKED 사유로 사용하지 않는다. 원격·파일 경로·일시 작업 환경 오류는 해당 쓰기만 대기·재시도하며 Git 차단으로 승격하지 않는다.**
 
@@ -248,7 +248,7 @@ Verify는 프로젝트에서 지정한 명령·실행 환경·작업 디렉터�
 
 ## 8. Git과 PR
 
-Worker 결과를 커밋하기 전에 PRODUCT·ARCHITECTURE·`docs/design/*.md`·Requirement·ExecPlan 경로의 미커밋·미추적 변경을 확인한다. 게시 시에는 base 이외의 브랜치에서 원격 base와 후보의 공통 조상 이후 확정 설계 경로의 변경도 검사한다. 설계 변경이 있으면 Checkpoint·재시작·수동 제출을 포함해 작업물을 보존하고 게시하지 않는다.
+Worker 결과를 커밋하기 전에 PRODUCT·ARCHITECTURE·`docs/design/*.md`·Requirement·Task 경로의 미커밋·미추적 변경을 확인한다. 게시 시에는 base 이외의 브랜치에서 원격 base와 후보의 공통 조상 이후 확정 설계 경로의 변경도 검사한다. 설계 변경이 있으면 Checkpoint·재시작·수동 제출을 포함해 작업물을 보존하고 게시하지 않는다.
 
 구현 PR의 관리 메타데이터는 동일 입력의 Verify와 Review가 통과한 head를 기록한다. 계획 환경은 대상 base에서 Merge되고 실제 head가 일치하는 경우에만 두 단계의 요약을 Planner에게 제공한다. 현재 코드·테스트를 대조하며 로컬 성공 영수증을 합성하지 않는다.
 
@@ -276,7 +276,7 @@ GitHub의 PR mergeability가 충돌 판단의 기준이다. 신규 PR 또는 PR 
 
 관련 G의 작업이 모두 소진되거나 이미 직접 구현으로 충족된 R은 Planner가 최신 Acceptance Criteria와 구현·테스트 근거를 다시 대조한다. 충족하면 `docs/requirements/archive/`로 이동하고, 미충족이면 필요한 G만 계획한다. **열린 계획 PR에서 더 이상 필요한 G가 없고 R 전체 충족이 확인되면 그 PR을 Close한 뒤 Archive한다.** 판단 근거가 불충분하면 완료를 유보한다. 각 G Merge 때마다 전면 평가를 반복하지 않는다.
 
-Requirement·ExecPlan의 실제 철회는 ID와 변경 근거를 확인한 경우에만 취소한다. 다른 R에서도 필요한 공유 G는 남은 목표를 유지하고, 미Merge 구현 PR은 필요 없는 경우 안전하게 Close한다. 삭제·이름 변경·보관·조회 실패는 서로 구분한다. 완료·취소 ID는 다시 사용하지 않는다.
+Requirement·Task의 실제 철회는 ID와 변경 근거를 확인한 경우에만 취소한다. 다른 R에서도 필요한 공유 G는 남은 목표를 유지하고, 미Merge 구현 PR은 필요 없는 경우 안전하게 Close한다. 삭제·이름 변경·보관·조회 실패는 서로 구분한다. 완료·취소 ID는 다시 사용하지 않는다.
 
 **Worktree와 불필요한 실행 데이터의 정리는 G의 완료·취소 확정 이후 별도 후속 작업**이다. 최종 PR 사용량과 R 최종 판단에 필요한 소형 DB 근거를 먼저 확정하고 로그·검증 출력·Process Receipt·임시 파일을 삭제한다. **최소 확정 결과는 DB에만 남기며 별도 결과 파일을 장기 보존하지 않는다.** 미게시 사용자 변경은 보존한다. 최종 PR의 사용량 집계·Archive·미전송 알림에 필요하다면 해당 원본 정리를 미룬다. 이후 세션·검증 근거·호출별 토큰·로그·Checkpoint 등 불필요한 로컬 기록은 삭제하고, 취소 G는 재사용 방지 최소 표식을 유지한다. 새 환경에서는 원격 Git 이력과 관련 PR의 기존 G-ID도 확인해 DB 부재만으로 취소 ID를 신규 G에 재할당하지 않는다. 실제 삭제 직전에 작업 디렉터리·미게시 변경·진행 중 Git 작업·프로세스를 확인한다. 제거할 수 없는 디렉터리는 보존하고 정리만 재시도한다. 소유권 증명이나 정리 실패로 G 완료·다른 독립 실행을 막지 않는다. 원격 작업 브랜치는 별도 보존 정책 없이 지우지 않는다.
 
@@ -298,7 +298,7 @@ DB 없는 새 환경에서는 Repository·base·활성/보관 문서·`loop-mana
 
 Bootstrap은 자신의 등록 원격 base에서 **검증된 실행 revision**을 선택한다. 사용자 기본 checkout이나 G의 Worktree는 실행 코드 원본이 아니다. 선택 runtime의 경로·Repository·SHA가 실제로 일치하는지만 확인하며, 다른 Worktree 변화나 과거 scope snapshot을 차단 조건으로 삼지 않는다.
 
-원격 실행 코드·스크립트·의존성·내장 스킬(`skills/`)·공통/역할별 `docs/AGENTS.*.md`의 실질적인 변화는 **새 단계 진입 시점에** 확인한다. 중복 조회는 마지막 성공 관측으로 억제하고 자원·사용량·PR 대기에는 변경 감시용 polling을 수행하지 않는다. Requirement·ExecPlan·설계 문서만의 수정이나 SHA 변경 자체는 runtime 갱신 조건이 아니다.
+원격 실행 코드·스크립트·의존성·내장 스킬(`skills/`)·공통/역할별 `docs/AGENTS.*.md`의 실질적인 변화는 **새 단계 진입 시점에** 확인한다. 중복 조회는 마지막 성공 관측으로 억제하고 자원·사용량·PR 대기에는 변경 감시용 polling을 수행하지 않는다. Requirement·Task·설계 문서만의 수정이나 SHA 변경 자체는 runtime 갱신 조건이 아니다.
 
 갱신 필요가 확정되면 새 Agent·Verify·게시 단계의 배정을 멈추고 진행 중 호출의 안전한 반환·Checkpoint·상태 저장 뒤 최신 runtime으로 인계한다. 진행 중 호출을 강제 종료하지 않으며 G의 PR Merge도 기다리지 않는다. 자기 runtime 갱신은 새 기능 자동 개발·PR Merge와 별개의 동작이다.
 

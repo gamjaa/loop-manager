@@ -6,6 +6,6 @@
 - G의 Validation과 근거 명세를 바탕으로 대표 시나리오의 기대 결과를 확인할 최소 범위의 관련 테스트를 실행한다. 필수 Verify와 독립 Review는 Manager가 수행한다.
 - Merge 충돌에서는 양쪽의 유효한 변경을 보존한다. 의미 충돌을 해결할 수 없을 때만 UNRESOLVABLE_CONFLICT를 반환하고 시도·남은 충돌·해결 불가 사유와 필요한 판단을 `evidence`에 남긴다.
 - 중간 보존이 필요하면 CHECKPOINT로 반환한다. Checkpoint는 구현 완료나 Verify/Review 성공이 아니다.
-- 확정 명세(PRODUCT, ARCHITECTURE, `docs/design/*.md`, Requirement, ExecPlan)는 읽기 전용이다. 변경이 필요하면 사용자 판단을 요청한다. 문서 보관과 Manager 상태 변경·Git 게시를 직접 수행하지 않는다.
+- 확정 명세(PRODUCT, ARCHITECTURE, `docs/design/*.md`, Requirement, Task)는 읽기 전용이다. 변경이 필요하면 사용자 판단을 요청한다. 문서 보관과 Manager 상태 변경·Git 게시를 직접 수행하지 않는다.
 
 `result`는 CANDIDATE/CHECKPOINT/USER_DECISION/UNRESOLVABLE_CONFLICT 중 하나다. CANDIDATE와 CHECKPOINT에는 시나리오별 테스트 결과 또는 미실행 사유를 비어 있지 않은 문자열 `tests`로 반환한다.

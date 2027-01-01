@@ -81,7 +81,7 @@ Windows는 Python 3.13 이상과 PowerShell 7을 사용한다. Agent는 Provider
 
 자동 실행 서버에는 사용자 스킬의 설치나 갱신 작업이 필요 없다. 선택한 runtime의 `skills/product-design/references/quality.md`를 직접 읽으며, 읽을 수 없으면 해당 Agent 호출은 설정 오류로 처리한다. 선택한 revision에 스킬 파일이 포함됐는지 확인한다.
 
-## 상세 설계 운영
+## Domain 문서 운영
 
 기존 프로젝트에 `docs/design/`이 없어도 된다. 초기화 도구는 새 프로젝트에 빈 폴더를 준비한다. 독립적으로 관리할 기능이 생기면 `docs/design/<기능>.md`를 추가한다. `docs/DESIGN.template.md`가 있으면 우선하고 없으면 설치한 스킬의 `templates/DESIGN.template.md`를 사용한다. 기존 문서를 일괄 이동하지 않는다.
 
@@ -181,7 +181,7 @@ Bootstrap은 자신의 등록 원격 base, 등록이 없으면 origin 기본 브
 
 관리 PR의 `CORRECTION`은 근거를 확인해 교정하고 `SUGGESTION`은 선택적으로 검토한다. `USER_DECISION`은 사용자가 명세 또는 Draft Decision에 결정을 반영한다. 차단된 G에는 필요시 `unblock`을 사용한다. 일반 댓글이나 AI 합의로 승인하지 않는다.
 
-이미 Merge된 계획 PR에 미해결 판단 요청이 있으면 base의 해당 Requirement에 결정을 반영한다. 분리 실행에서 원래 Requirement가 철회되어 공유 여부를 확인할 수 없는 경우에는 남은 Requirement 경로를 ExecPlan의 `sources`에 추가하거나 불필요한 ExecPlan을 철회한다. 변경을 base에 반영하면 두 서버가 다시 관측한다.
+이미 Merge된 계획 PR에 미해결 판단 요청이 있으면 base의 해당 Requirement에 결정을 반영한다. 분리 실행에서 원래 Requirement가 철회되어 공유 여부를 확인할 수 없는 경우에는 남은 Requirement 경로를 Task의 `sources`에 추가하거나 불필요한 Task를 철회한다. 변경을 base에 반영하면 두 서버가 다시 관측한다.
 
 ## 상태 보존과 환경 인수
 

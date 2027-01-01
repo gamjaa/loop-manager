@@ -10,11 +10,11 @@ _documents = runpy.run_path(str(Path(__file__).with_name("requirement_documents.
 
 def read_designs(root: Path) -> dict:
     designs = []
-    for path in _documents["markdown_files"](root / "docs/design", required=False, kind="상세 설계"):
+    for path in _documents["markdown_files"](root / "docs/design", required=False, kind="Domain 문서"):
         try:
             text = path.read_bytes().decode("utf-8-sig")
         except (OSError, UnicodeError) as error:
-            raise ValueError(f"상세 설계를 읽을 수 없습니다: {path} ({error})") from error
+            raise ValueError(f"Domain 문서를 읽을 수 없습니다: {path} ({error})") from error
         title, summary = _documents["document_overview"](text)
         item = {"path": path.relative_to(root).as_posix(), "title": title}
         if summary:
@@ -30,7 +30,7 @@ def main() -> int:
     try:
         result = read_designs(Path.cwd())
     except (OSError, ValueError) as error:
-        print(f"상세 설계 조회 오류: {error}", file=sys.stderr)
+        print(f"Domain 문서 조회 오류: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False))
     return 0

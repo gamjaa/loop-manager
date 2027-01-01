@@ -3,12 +3,12 @@
 ## 자체 개발
 
 Loop Manager 자체는 일반 Git 작업으로 직접 개발한다. 이 저장소의 변경을 Loop Manager에
-배정하지 않으며, 자동 실행을 위한 Requirement·ExecPlan이나 계획 PR을 만들지 않는다.
+배정하지 않으며, 자동 실행을 위한 변경 문서나 계획 PR을 만들지 않는다.
 
 문서 작성·검토에는 [product-design 스킬](skills/product-design/SKILL.md)의
 품질 기준을 적용하되 이 저장소에서는 다음 기준을 우선한다.
 
-- 구현한 동작과 설계의 변화는 관련 PRODUCT·ARCHITECTURE·상세 설계·운영 문서에 함께 반영한다.
+- 구현한 동작과 설계의 변화는 관련 PRODUCT·ARCHITECTURE·Domain 문서·운영 문서에 함께 반영한다.
 - 미구현 아이디어는 필요한 경우 [후속 아이디어](docs/FUTURE_IDEAS.md)에 남긴다.
   상세 제안은 자동 탐색 경로인 `docs/requirements/`와 `docs/plans/` 밖에 둔다.
 - 이 방침은 이 저장소의 개발에만 적용한다. 등록 프로젝트의 일반 절차와 배포용 스킬·템플릿에
@@ -16,11 +16,11 @@ Loop Manager 자체는 일반 Git 작업으로 직접 개발한다. 이 저장�
 
 ## 용어
 
-- 계획: Requirement
-- 작업: ExecPlan
-- 설계: PRODUCT, ARCHITECTURE, `docs/design/*.md`
-- 베이스/기본/원본 브랜치: checkout 받은 브랜치
-- 작업 브랜치: G 작업 등을 수행하기 위해 분리한 브랜치
+- 현재 제품 문서는 Product(제품 정의), Architecture(아키텍처), Domain(도메인)으로 구분한다.
+- 변경 문서는 Requirement(기획), Spec(명세), Task(작업)로 구분한다.
+- Domain은 현재 동작과 계약을, Spec은 이번 변경으로 달라질 상세 동작과 설계를 설명한다.
+  [문서별 역할과 현재 지원 경로](README.md#현재-제품-문서와-변경-문서)를 따른다.
+- 베이스·기본·원본 브랜치는 checkout 받은 브랜치다. 작업 브랜치는 Task 등을 수행하기 위해 분리한 브랜치다.
 
 ## 저장소 구조
 

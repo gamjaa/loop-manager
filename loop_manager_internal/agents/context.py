@@ -50,7 +50,7 @@ def _design_summary(doc,lines):
         if level=='##' and name=='Summary':
             start=number
     summary='\n'.join(lines[start:end]).strip() if start is not None else ''
-    return f'{title or "제목 누락"} (base 상세 설계, blob {doc.oid})\n{summary or "Summary 누락 — 목차와 필요한 본문 확인"}'
+    return f'{title or "제목 누락"} (base Domain 문서, blob {doc.oid})\n{summary or "Summary 누락 — 목차와 필요한 본문 확인"}'
 
 
 def _outline(doc):

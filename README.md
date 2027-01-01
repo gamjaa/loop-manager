@@ -1,6 +1,6 @@
 # Loop Manager
 
-Requirement에서 계획 PR을 제안하고, base에 확정된 ExecPlan을 Worker → 필수 Verify → Reviewer → 구현 PR로 처리한다. 최종 Merge와 중요한 제품 결정은 사용자가 맡는다. 상시 실행 [Master와 Node](docs/OPERATIONS.md#상시-실행과-node-연결) 또는 기존 일회 실행을 사용하며 SQLite·원격 Git·GitHub로 중단된 작업을 재관측한다.
+Requirement에서 계획 PR을 제안하고, base에 확정된 Task를 Worker → 필수 Verify → Reviewer → 구현 PR로 처리한다. 최종 Merge와 중요한 제품 결정은 사용자가 맡는다. 상시 실행 [Master와 Node](docs/OPERATIONS.md#상시-실행과-node-연결) 또는 기존 일회 실행을 사용하며 SQLite·원격 Git·GitHub로 중단된 작업을 재관측한다.
 
 환경별 AI 한도는 `max_workers`, 프로젝트별 Worker는 하나, 환경별 Verify는 하나다. 독립 G의 서로 다른 단계는 겹쳐 실행한다. 자동 유지보수 작업은 생성하지 않는다.
 
@@ -22,18 +22,20 @@ Copy-Item config/config.ini.example config/config.ini
 
 선택 Provider의 모델·effort와 선택 사항인 Telegram을 설정한다. 실제 config는 커밋하지 않는다. Linux setup은 실행 PATH를 저장하므로 Git·gh·Agent CLI가 보이는 같은 계정의 터미널에서 실행한다.
 
-## 설계와 변경 문서
+## 현재 제품 문서와 변경 문서
 
-| 경로 | 책임 |
-|---|---|
-| `docs/PRODUCT.md` | 제품 전체 목표·주요 기능·공통 정책·불변 조건 |
-| `docs/ARCHITECTURE.md` | 시스템 구조·기술 선택·책임 경계·공통 계약 |
-| `docs/design/*.md` | 기능·도메인별 상세 제품 정책과 기술 설계 |
-| `docs/requirements/*.md` | 현재 기준에서 원하는 변경과 완료 조건 |
-| `docs/plans/*.md` | 변경을 구현·검증할 ExecPlan |
-| `docs/FUTURE_IDEAS.md` | 미확정 아이디어와 후속 검토 사항 |
+| 구분 | 문서 | 담는 내용 | 현재 Manager가 읽는 경로 |
+|---|---|---|---|
+| 현재 제품 | Product · 제품 정의 | 제품 목표, 주요 기능, 공통 정책과 불변 조건 | `docs/PRODUCT.md` |
+| 현재 제품 | Architecture · 아키텍처 | 시스템 구조, 기술 선택, 책임 경계와 공통 계약 | `docs/ARCHITECTURE.md` |
+| 현재 제품 | Domain · 도메인 | 기능 영역별 현재 동작, 정책과 기술 계약 | `docs/design/*.md` |
+| 변경 | Requirement · 기획 | 무엇을 왜 바꾸며 어떤 결과로 완료를 판단할지 | `docs/requirements/*.md` |
+| 변경 | Spec · 명세 | 변경 후의 상세 동작, 예외 처리와 구현 설계 | 별도 문서 자동 탐색 미지원 |
+| 변경 | Task · 작업 | 독립적으로 구현하고 검증할 범위와 방법 | `docs/plans/*.md` |
 
-작은 프로젝트는 두 상위 설계만으로 시작할 수 있다. 예를 들어 결제를 독립적으로 관리할 때는 `docs/design/payment.md`에 결제 정책과 연동 계약을 함께 둔다. 상세 설계에는 제목과 `## Summary`를 작성한다. [분리와 조회 기준](skills/product-design/references/quality.md#설계-문서)
+작은 프로젝트는 Product와 Architecture만으로 시작할 수 있다. 예를 들어 결제를 독립적으로 관리할 때는 Domain 문서인 `docs/design/payment.md`에 현재 결제 정책과 연동 계약을 함께 둔다. 제목과 `## Summary`를 포함한다. [분리와 조회 기준](skills/product-design/references/quality.md#설계-문서)
+
+현재 Planner는 Requirement(R-ID)에서 Task(G-ID)를 도출한다. 아직 확정하지 않은 아이디어는 `docs/FUTURE_IDEAS.md`에 둔다.
 
 ## 명세 스킬 설치
 
@@ -56,7 +58,7 @@ gh skill install gamjaa/loop-manager product-design --agent claude-code --scope 
 
 **기존 프로젝트의 스킬 갱신에 초기화 스크립트를 사용하지 않는다.** 재실행하면 `PLANS.md`를 덮어쓰고 `PRODUCT.md`·`ARCHITECTURE.md`를 템플릿으로, `FUTURE_IDEAS.md`를 빈 문서로 초기화한다.
 
-`docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, 필요한 상세 설계, 활성 `docs/requirements/*.md`를 작성해 원격 base에 commit·push한다. Planner의 `docs/plans/*.md`는 계획 PR을 검토·Merge한 뒤 실행한다. 사용자가 base에 직접 반영한 유효한 G도 실행하며 `draft: true`인 G는 제외한다. 필수 검증 명령은 프로젝트가 제공한다. [Verify 계약](docs/VERIFY.md)
+`docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, 필요한 Domain 문서, 활성 `docs/requirements/*.md`를 작성해 원격 base에 commit·push한다. Planner의 `docs/plans/*.md`는 계획 PR을 검토·Merge한 뒤 실행한다. 사용자가 base에 직접 반영한 유효한 G도 실행하며 `draft: true`인 G는 제외한다. 필수 검증 명령은 프로젝트가 제공한다. [Verify 계약](docs/VERIFY.md)
 
 ## 상시 실행
 

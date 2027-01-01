@@ -129,7 +129,7 @@ class Repository:
                 if not re.fullmatch(r'docs/design/[^/]+\.md',path):
                     continue
                 if not regular_blob or any(c in path for c in '\r\n'):
-                    raise GitError(f'상세 설계 문서를 확인할 수 없습니다: {path}')
+                    raise GitError(f'Domain 문서를 확인할 수 없습니다: {path}')
             if regular_blob and path.endswith('.md'):
                 entries.append((path,oid))
         documents=[]
