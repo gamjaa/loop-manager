@@ -5,14 +5,12 @@ import argparse
 import json
 from pathlib import Path
 
-from loop_manager_internal.git.repository import Repository,GitHub, command, github_repository
-from loop_manager_internal.catalog.observer import synchronize
-from loop_manager_internal.planning.proposals import observe_pulls
-from loop_manager_internal.storage.state import StateError,TERMINAL
+from loop_manager_internal.git.repository import Repository, command, github_repository
+from loop_manager_internal.storage.state import StateError
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(description='Requirement에서 계획·구현 PR까지 관리합니다.')
+    parser = argparse.ArgumentParser(description='Requirement에서 구현 PR까지 관리합니다.')
     parser.add_argument('--state-dir',help='운영 상태 디렉터리')
     parser.add_argument('--config',help='모델·실행·Telegram 설정 파일')
     commands = parser.add_subparsers(dest='command',required=True)
@@ -28,7 +26,7 @@ def build_parser():
     nodes.add_argument('name',nargs='?')
     assign = commands.add_parser('assign')
     assign.add_argument('repository')
-    assign.add_argument('plan_id')
+    assign.add_argument('task_id')
     assign.add_argument('name',help='Node ID 또는 auto')
     assign.add_argument('--confirmed-stopped',action='store_true')
     for verb in ('backup','restore'):
@@ -44,10 +42,9 @@ def build_parser():
         if name=='takeover':
             item.add_argument('--expect',required=True,help='owners에서 확인한 revision')
     add = commands.add_parser('add',help='프로젝트 등록 요청')
-    add.add_argument('repository',help='로컬 Git 저장소')
+    add.add_argument('repository',help='GitHub 원격 URL 또는 로컬 Git 저장소')
     add.add_argument('--base',help='원격 base 브랜치')
-    from loop_manager_internal.agents.executors import PROFILES
-    add.add_argument('--provider',choices=tuple(PROFILES),default='codex')
+    add.add_argument('--provider',choices=('codex','agy','claude'),default='codex')
     remove = commands.add_parser('remove',help='등록 해제 요청')
     remove.add_argument('repository')
     for name in ('pause','resume'):
@@ -56,15 +53,15 @@ def build_parser():
     for name in ('status','usage','logs'):
         item = commands.add_parser(name,help={'status':'실행·대기·요청 상태','usage':'역할·모델별 실제 사용량','logs':'현재 오류·호출 결과'}[name])
         item.add_argument('repository',nargs='?')
-    unblock = commands.add_parser('unblock',help='BLOCKED G의 재평가 요청')
+    unblock = commands.add_parser('unblock',help='BLOCKED Task의 재평가 요청')
     unblock.add_argument('repository')
-    unblock.add_argument('plan_id')
-    manual = commands.add_parser('manual',help='확정 G의 수동 구현·제출')
+    unblock.add_argument('task_id')
+    manual = commands.add_parser('manual',help='확정 Task의 수동 구현·제출')
     modes = manual.add_subparsers(dest='manual_command',required=True)
     for name in ('start','complete'):
         item = modes.add_parser(name)
         item.add_argument('repository')
-        item.add_argument('plan_id')
+        item.add_argument('task_id')
     run = commands.add_parser('run',help='등록 프로젝트 실행')
     run.add_argument('repositories',nargs='*')
     run.add_argument('--skip-if-running',action='store_true')
@@ -88,10 +85,10 @@ def query(store, kind, repo=None):
         return {'projects':query(store,'list',repo),
                 'pause':store.rows("SELECT * FROM pause_scopes WHERE repo IN ('*',?)",(repo,)) if repo
                         else store.rows('SELECT * FROM pause_scopes'),
-                'plans':store.rows('SELECT p.repo,p.plan_id,p.title,p.status,p.draft,p.pr_url,p.block_reason,'
+                'tasks':store.rows('SELECT p.repo,p.task_id,p.title,p.status,p.wait_reason,p.pr_url,p.block_reason,'
                                    'r.generation,r.manual_mode,r.worktree,r.retry_after,r.last_error,r.request_id,'
-                                   'r.request_kind,r.request_result FROM exec_plans p JOIN exec_plan_runs r '
-                                   'USING(repo,plan_id)'+condition+' ORDER BY repo,plan_id',parameters)}
+                                   'r.request_kind,r.request_result FROM tasks p JOIN task_runs r '
+                                   'USING(repo,task_id)'+condition+' ORDER BY repo,task_id',parameters)}
     if kind=='usage':
         return store.rows('SELECT repo,scope,role,provider,model,COUNT(*) AS calls,'
                           'CASE WHEN COUNT(input_tokens)=COUNT(*) THEN SUM(input_tokens) END AS input_tokens,'
@@ -101,13 +98,19 @@ def query(store, kind, repo=None):
                           'FROM agent_calls'+condition+' GROUP BY repo,scope,role,provider,model',parameters)
     if kind=='logs':
         return {'projects':store.rows('SELECT repo,last_error FROM projects'+condition,parameters),
-                'current':store.rows('SELECT repo,plan_id,last_error,retry_after FROM exec_plan_runs'+condition,parameters),
+                'current':store.rows('SELECT repo,task_id,last_error,retry_after FROM task_runs'+condition,parameters),
                 'calls':store.rows('SELECT invocation_id,repo,scope,role,result,created_at FROM agent_calls'+condition+
                                    ' ORDER BY created_at DESC LIMIT 100',parameters)}
     raise ValueError('지원하지 않는 조회입니다.')
 
 
 def register(store,args):
+    if args.repository.startswith(('https://','git@','ssh://')):
+        repo=github_repository(args.repository)
+        if not args.base:
+            raise ValueError('원격 등록 시 --base가 필요합니다.')
+        command(['git','check-ref-format','--branch',args.base])
+        return {'request_id':store.register(repo,None,args.repository,args.base,args.provider),'result':'등록 요청 접수'}
     path = Path(args.repository).expanduser().resolve()
     root = Path(command(['git','rev-parse','--show-toplevel'],cwd=path).stdout.strip()).resolve()
     if path != root:
@@ -124,78 +127,8 @@ def register(store,args):
     return {'request_id':store.register(repo,path,remote,base,args.provider),'result':'등록 요청 접수'}
 
 
-def manual_start(store, state_dir, item, mode='all'):
-    import hashlib
-    from loop_manager_internal.runtime.process_lock import process_lock
-    key = hashlib.sha256((item['repo']+'\0'+item['plan_id']).encode()).hexdigest()[:24]
-    with process_lock(Path(state_dir),name=f'manual-{key}.lock'):
-        return _manual_start(store,state_dir,item,mode)
-
-
-def _manual_start(store, state_dir, item,mode):
-    repo,identity = item['repo'],item['plan_id']
-    if store.paused(repo):
-        raise StateError('일시중지 상태입니다. 수동 준비를 시작하려면 resume을 실행하세요.')
-    registered=project(store,repo)
-    if not registered['enabled']:
-        raise StateError('등록이 해제된 프로젝트는 수동 준비할 수 없습니다.')
-    repository = Repository(registered,state_dir,store)
-    repository.refresh()
-    repository.register_roles(mode)
-    if not store.rows('SELECT 1 FROM exec_plans WHERE repo=? AND plan_id=?',(repo,identity)):
-        with repository.observation():
-            synchronize(store,repo,repository.snapshot(repository.refresh()),split=mode!='all')
-            observe_pulls(store,repository,GitHub(repo))
-    existing = store.plan(repo,identity)
-    if existing['status'] in TERMINAL or existing['draft']:
-        raise StateError('완료·취소·draft G는 수동 준비할 수 없습니다.')
-    if existing['manual_mode']=='MANUAL_WORKING':
-        path = repository.validate_workspace(existing['worktree'],existing['branch'])
-        return {'request_id':existing['request_id'],'repo':repo,'plan_id':identity,
-                'result':'수동 준비 완료','worktree':str(path),'branch':existing['branch']}
-    request_id = store.request(repo,identity,'manual_start')
-    current = store.plan(repo,identity)
-    def reserved(path):
-        with store.transaction() as db:
-            if not db.execute("UPDATE exec_plan_runs SET worktree=? WHERE repo=? AND plan_id=? "
-                              "AND request_id=? AND manual_mode='PREPARING' AND request_result IS NULL",
-                              (str(path),repo,identity,request_id)).rowcount:
-                raise StateError('수동 준비 예약이 변경됐습니다.')
-    try:
-        with repository.observation():
-            snapshot=repository.snapshot(repository.refresh())
-            synchronize(store,repo,snapshot,split=mode!='all')
-        current=store.plan(repo,identity)
-        if (identity not in snapshot.plans or current['status'] in TERMINAL or current['status']=='BLOCKED' or current['draft']
-                or current['source_path'] in snapshot.errors):
-            raise StateError('최신 base에 실행 가능한 확정 G가 없습니다. 준비한 작업물은 보존합니다.')
-        for dependency in json.loads(current['depends_on']):
-            if store.plan(repo,dependency)['status']!='MERGED':
-                raise StateError(f'최신 계획의 선행 PR Merge가 필요합니다: {dependency}')
-        path = repository.prepare(current['branch'],saved_path=current['worktree'],published=bool(current['published'] or current['pr_url']),
-                                  on_reserved=reserved)
-    except (OSError,RuntimeError) as error:
-        # 예약을 유지하므로 재실행이 자동 Worker와 경쟁하지 않는다.
-        with store.transaction() as db:
-            db.execute('UPDATE exec_plan_runs SET last_error=? WHERE repo=? AND plan_id=? AND request_id=?',
-                       (str(error),repo,identity,request_id))
-        raise
-    with store.transaction() as db:
-        updated = db.execute("UPDATE exec_plan_runs SET worktree=? WHERE repo=? AND plan_id=? "
-                             "AND request_id=? AND manual_mode='PREPARING'",(str(path),repo,identity,request_id)).rowcount
-        if not updated:
-            raise StateError('수동 준비 요청이 바뀌었습니다. Git 작업물은 보존합니다.')
-    if not store.finish_request(repo,identity,request_id,'수동 준비 완료',
-                                manual_mode='MANUAL_WORKING',worktree=str(path)):
-        raise StateError('수동 준비 중 요청이 종료됐습니다. Git 작업물은 보존합니다.')
-    return {'request_id':request_id,'repo':repo,'plan_id':identity,
-            'result':'수동 준비 완료','worktree':str(path),'branch':current['branch']}
-
-
 def execute(args,store,state_dir):
-    mode = getattr(args,'mode','all')
-    if mode=='planner' and args.command in ('manual','unblock'):
-        raise StateError('수동 작업과 unblock은 구현 담당 환경에서만 가능합니다.')
+    mode='all'
     if args.command=='init':
         store.initialize()
         return {'result':'신규 WAL DB 준비 완료','database':str(store.path)}
@@ -237,15 +170,16 @@ def execute(args,store,state_dir):
                        (request_id,repo,row['revision']))
         return {'request_id':request_id,'result':'등록 해제 요청 접수'}
     if args.command=='unblock':
-        return {'request_id':store.request(repo,args.plan_id,'unblock'),'result':'차단 재평가 요청 접수'}
+        return {'request_id':store.request(repo,args.task_id,'unblock'),'result':'차단 재평가 요청 접수'}
     if args.command=='manual':
         if args.manual_command=='start':
-            return manual_start(store,state_dir,{'repo':repo,'plan_id':args.plan_id},mode)
-        return {'request_id':store.request(repo,args.plan_id,'manual_complete'),'result':'수동 제출 요청 접수'}
+            store.request(repo,args.task_id,'manual_start')
+            return {'branch':store.task(repo,args.task_id)['branch']}
+        return {'request_id':store.request(repo,args.task_id,'manual_complete'),'result':'수동 제출 요청 접수'}
     raise ValueError('실행 명령은 Coordinator가 담당합니다.')
 
 
 def output(value,store=None):
     print(json.dumps(value,ensure_ascii=False,indent=2),flush=True)
-    if store and isinstance(value,dict) and all(value.get(key) for key in ('repo','plan_id','request_id')):
-        store.acknowledge_output(value['repo'],value['plan_id'],value['request_id'])
+    if store and isinstance(value,dict) and all(value.get(key) for key in ('repo','task_id','request_id')):
+        store.acknowledge_output(value['repo'],value['task_id'],value['request_id'])

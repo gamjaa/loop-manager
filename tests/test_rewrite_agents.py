@@ -13,7 +13,8 @@ from loop_manager_internal.agents.runner import Agent,decision,instructions,sele
 from loop_manager_internal.agents.executors import PROFILES,Capabilities,Profile,Response
 from loop_manager_internal.agents.agent_provider_usage import Usage
 from loop_manager_internal.verification.guard import check_command
-from loop_manager_internal.catalog.observer import synchronize
+from loop_manager_internal.catalog.workflow import synchronize
+from tests.support.document_workflow import snapshot
 from loop_manager_internal.agents.context import documents,context_input
 from loop_manager_internal.catalog.observer import catalog,Document
 from tests.support.rewrite_fixtures import requirement,plan
@@ -277,14 +278,14 @@ class AgentContractTests(unittest.TestCase):
             store=Store(Path(directory)/'state.db')
             store.initialize()
             store.register('repo',directory,'remote','main','codex')
-            synchronize(store,'repo',catalog('base',[requirement(),plan()]))
-            generation=store.claim('repo','G-001','READY','WORKING','input')
+            synchronize(store,'repo','base',snapshot('merged'),[])
+            generation=store.claim('repo','T-007','READY','WORKING','input')
             def cancel(*args):
-                store.cancel('repo','G-001','rev','철회')
+                store.cancel('repo','T-007','rev','철회')
                 return Response('{"result":"CANDIDATE","tests":"ok","evidence":"ok"}','late',Usage(input_tokens=12))
             agent=Agent(store,directory,root,Settings(root/'config/config.ini.example'))
             with patch.object(PROFILES['codex'].executor,'execute',side_effect=cancel):
-                result=agent.call({'repo':'repo','provider':'codex'},'G-001','worker',directory,'work',
+                result=agent.call({'repo':'repo','provider':'codex'},'T-007','worker',directory,'work',
                                   generation=generation,documents={'G':'plan'})
             self.assertEqual(result.kind,'STALE')
             self.assertEqual(store.rows('SELECT input_tokens,result FROM agent_calls'),[{'input_tokens':12,'result':'STALE'}])

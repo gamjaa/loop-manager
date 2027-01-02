@@ -2,32 +2,11 @@
 import hashlib
 import json
 import logging
-import re
 
 from loop_manager_internal.agents.runner import AgentFailure,AgentSuccess,CallGuard
 from loop_manager_internal.execution.validation_feedback import redact_secrets
+from loop_manager_internal.git.implementation import comments
 from loop_manager_internal.storage.state import packed
-
-
-MARKER=re.compile(r'^<!-- loop-manager:note ([a-f0-9]{32}) (\S+) (CORRECTION|SUGGESTION|USER_DECISION) -->\n')
-
-
-def comments(github,number):
-    page=1
-    while True:
-        batch=github.api(f'repos/{github.repo}/issues/{number}/comments?per_page=100&page={page}')
-        if not isinstance(batch,list):
-            raise ValueError('PR 댓글 목록 응답을 확인할 수 없습니다.')
-        for item in batch:
-            if item.get('author_association') not in ('OWNER','MEMBER','COLLABORATOR'):
-                continue
-            body=item.get('body') or ''
-            match=MARKER.match(body)
-            if match:
-                yield (*match.groups(),body[match.end():][:1000])
-        if len(batch)<100:
-            return
-        page+=1
 
 
 def receive(store,github,pull,scope):
@@ -59,14 +38,8 @@ def receive(store,github,pull,scope):
             if not decision or not inserted.rowcount:
                 continue
             reason=f'{scope} PR #{number} 사용자 판단 필요: {text}'
-            if scope.startswith('R-'):
-                db.execute("UPDATE requirement_states SET judgment='USER_DECISION',judgment_revision=source_oid,evidence=? "
-                           "WHERE repo=? AND requirement_id=?",(reason,repo,scope))
-            else:
-                db.execute("UPDATE exec_plans SET status='BLOCKED',block_reason=? WHERE repo=? AND plan_id=? "
-                           "AND status NOT IN ('MERGED','CANCELLED')",(reason,repo,scope))
-                db.execute('UPDATE exec_plan_runs SET generation=generation+1,worker_result=NULL WHERE repo=? AND plan_id=?',
-                           (repo,scope))
+            db.execute("UPDATE requirement_states SET judgment='USER_DECISION',judgment_revision=source_oid,evidence=? "
+                       "WHERE repo=? AND requirement_id=?",(reason,repo,scope))
             store.notify(db,key,repo,scope,reason)
             question=key,reason
     if version[1]:

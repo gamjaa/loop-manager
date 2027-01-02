@@ -10,16 +10,17 @@ import uuid
 
 
 APPLICATION_ID = 0x4C4D5231
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 STATUSES = ('READY', 'WORKING', 'VERIFYING', 'REVIEWING', 'PR_OPEN',
             'BLOCKED', 'CANCELLED', 'MERGED')
 TERMINAL = ('CANCELLED', 'MERGED')
 
 SCHEMA = """
 CREATE TABLE projects (
- repo TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, remote_url TEXT NOT NULL,
- base_branch TEXT NOT NULL, provider TEXT NOT NULL CHECK(provider IN ('codex','claude')),
- enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+ repo TEXT PRIMARY KEY, path TEXT UNIQUE, remote_url TEXT NOT NULL,
+ base_branch TEXT NOT NULL, provider TEXT NOT NULL CHECK(provider IN ('codex','agy','claude')),
+ workers INTEGER NOT NULL DEFAULT 1 CHECK(workers>0), verify_timeout_seconds INTEGER, notification_level TEXT,
+ model_overrides TEXT, quota_thresholds TEXT, required_os TEXT, enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
  revision INTEGER NOT NULL DEFAULT 1, observed_base_sha TEXT,
  request_id TEXT, request_kind TEXT, feedback_mode TEXT,
  request_result TEXT, last_error TEXT
@@ -29,44 +30,52 @@ CREATE TABLE pause_scopes (
  paused INTEGER NOT NULL CHECK(paused IN (0,1)), sequence INTEGER NOT NULL,
  PRIMARY KEY(repo,scope)
 );
-CREATE TABLE requirement_states (
+CREATE TABLE requirements (
  repo TEXT NOT NULL REFERENCES projects(repo), requirement_id TEXT NOT NULL,
- source_path TEXT NOT NULL, source_oid TEXT NOT NULL,
- last_planned_source_oid TEXT, last_planned_base_sha TEXT,
- judgment TEXT, judgment_revision TEXT, evidence TEXT,
- PRIMARY KEY(repo,requirement_id)
+ source_path TEXT NOT NULL, source_oid TEXT NOT NULL, spec_oid TEXT,
+ status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','SATISFIED','WITHDRAWN')),
+ archive_commit TEXT, archive_tree TEXT, PRIMARY KEY(repo,requirement_id)
 );
-CREATE TABLE exec_plans (
- repo TEXT NOT NULL REFERENCES projects(repo), plan_id TEXT NOT NULL,
+CREATE TABLE requirement_reviews (
+ repo TEXT NOT NULL, requirement_id TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0,
+ input_fingerprint TEXT, base_sha TEXT, verdict TEXT CHECK(verdict IN ('SATISFIED','UNSATISFIED','UNRESOLVED')),
+ ac_evidence TEXT, request_id TEXT, request_result TEXT,
+ PRIMARY KEY(repo,requirement_id), FOREIGN KEY(repo,requirement_id) REFERENCES requirements(repo,requirement_id)
+);
+CREATE TABLE tasks (
+ repo TEXT NOT NULL, task_id TEXT NOT NULL, requirement_id TEXT NOT NULL,
  source_path TEXT NOT NULL, source_oid TEXT NOT NULL, title TEXT NOT NULL,
- primary_requirement_id TEXT, sources TEXT NOT NULL, source_requirements TEXT NOT NULL DEFAULT '{}', depends_on TEXT NOT NULL,
+ depends_on TEXT NOT NULL,
  complexity TEXT NOT NULL CHECK(complexity IN ('low','medium','high')),
  risk TEXT NOT NULL CHECK(risk IN ('low','medium','high','critical')),
  priority TEXT NOT NULL CHECK(priority IN ('critical','high','normal','low')),
- draft INTEGER NOT NULL CHECK(draft IN (0,1)),
+ ready_at REAL, wait_reason TEXT,
  status TEXT NOT NULL DEFAULT 'READY' CHECK(status IN
  ('READY','WORKING','VERIFYING','REVIEWING','PR_OPEN','BLOCKED','CANCELLED','MERGED')),
  branch TEXT NOT NULL, pr_url TEXT, block_reason TEXT,
- PRIMARY KEY(repo,plan_id)
+ PRIMARY KEY(repo,task_id), FOREIGN KEY(repo,requirement_id) REFERENCES requirements(repo,requirement_id)
 );
-CREATE TABLE exec_plan_runs (
- repo TEXT NOT NULL, plan_id TEXT NOT NULL,
+CREATE TABLE task_runs (
+ repo TEXT NOT NULL, task_id TEXT NOT NULL,
  generation INTEGER NOT NULL DEFAULT 0, input_fingerprint TEXT, specification_fingerprint TEXT,
- worktree TEXT, candidate_sha TEXT, worker_result TEXT, published INTEGER NOT NULL DEFAULT 0 CHECK(published IN (0,1)),
+ worktree TEXT, worktree_root TEXT, repo_path TEXT, cache_root TEXT, worker_override TEXT,
+ candidate_tree_sha TEXT, verified_base_sha TEXT, merged_head_sha TEXT, interrupted_at REAL,
+ failure_counts TEXT NOT NULL DEFAULT '{}', failure_evidence TEXT, correction_count INTEGER NOT NULL DEFAULT 0,
+ candidate_sha TEXT, worker_result TEXT, published INTEGER NOT NULL DEFAULT 0 CHECK(published IN (0,1)),
  progress_at REAL NOT NULL DEFAULT (CAST(strftime('%s','now') AS REAL)), retry_after REAL, last_error TEXT,
  process_pid INTEGER, process_identity TEXT,
- manual_mode TEXT CHECK(manual_mode IN ('PREPARING','MANUAL_WORKING','SUBMITTED')),
+ manual_mode TEXT CHECK(manual_mode IN ('MANUAL_WORKING','SUBMITTED')),
  request_id TEXT, request_kind TEXT,
  feedback_mode TEXT CHECK(feedback_mode IN ('CLI_FINAL','TELEGRAM_PENDING')),
  request_result TEXT, request_sequence INTEGER NOT NULL DEFAULT 0, request_generation INTEGER,
- PRIMARY KEY(repo,plan_id),
- FOREIGN KEY(repo,plan_id) REFERENCES exec_plans(repo,plan_id)
+ PRIMARY KEY(repo,task_id),
+ FOREIGN KEY(repo,task_id) REFERENCES tasks(repo,task_id)
 );
 CREATE TABLE agent_calls (
  invocation_id TEXT PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects(repo),
- scope TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('planner','worker','reviewer')),
- provider TEXT NOT NULL CHECK(provider IN ('codex','claude')), model TEXT NOT NULL,
- session_id TEXT, instruction_hash TEXT NOT NULL, generation INTEGER,
+ scope TEXT NOT NULL, node TEXT, role TEXT NOT NULL CHECK(role IN ('worker','reviewer','final_review','verify_init')),
+ provider TEXT NOT NULL CHECK(provider IN ('codex','agy','claude')), model TEXT NOT NULL,
+ session_id TEXT, instruction_hash TEXT, generation INTEGER,
  input_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER,
  output_tokens INTEGER, result TEXT, created_at REAL NOT NULL,
  process_pid INTEGER, process_identity TEXT,
@@ -76,24 +85,46 @@ CREATE TABLE agent_calls (
  CHECK(output_tokens IS NULL OR output_tokens >= 0)
 );
 CREATE TABLE validation_receipts (
- repo TEXT NOT NULL, plan_id TEXT NOT NULL, stage TEXT NOT NULL CHECK(stage IN ('verify','review')),
+ repo TEXT NOT NULL REFERENCES projects(repo), target_id TEXT NOT NULL, stage TEXT NOT NULL,
  input_fingerprint TEXT NOT NULL, generation INTEGER NOT NULL,
  success INTEGER NOT NULL CHECK(success IN (0,1)), evidence TEXT NOT NULL,
- PRIMARY KEY(repo,plan_id,stage),
- FOREIGN KEY(repo,plan_id) REFERENCES exec_plans(repo,plan_id)
+ PRIMARY KEY(repo,target_id,stage,input_fingerprint)
+);
+CREATE TABLE verified_commits (
+ repo TEXT NOT NULL REFERENCES projects(repo), base_sha TEXT NOT NULL, tree_sha TEXT NOT NULL,
+ verify_command_fingerprint TEXT NOT NULL, verified_at REAL NOT NULL,
+ PRIMARY KEY(repo,base_sha,verify_command_fingerprint)
 );
 CREATE TABLE managed_prs (
- repo TEXT NOT NULL REFERENCES projects(repo), pr_number INTEGER NOT NULL,
- kind TEXT NOT NULL CHECK(kind IN ('planning','implementation')),
- primary_requirement_id TEXT, plan_ids TEXT NOT NULL,
- branch TEXT NOT NULL, url TEXT NOT NULL, head_sha TEXT, base_sha TEXT,
+ repo TEXT NOT NULL, pr_number INTEGER NOT NULL, task_id TEXT NOT NULL,
+ branch TEXT NOT NULL, url TEXT NOT NULL, head_sha TEXT NOT NULL, base_sha TEXT,
  state TEXT NOT NULL CHECK(state IN ('OPEN','CLOSED','MERGED')),
  draft INTEGER NOT NULL CHECK(draft IN (0,1)), mergeability TEXT,
- conflict_head_sha TEXT, conflict_base_sha TEXT, input_revision TEXT,
- PRIMARY KEY(repo,pr_number)
+ conflict_head_sha TEXT, conflict_base_sha TEXT, validated_head TEXT,
+ PRIMARY KEY(repo,pr_number), FOREIGN KEY(repo,task_id) REFERENCES tasks(repo,task_id)
 );
-CREATE UNIQUE INDEX one_open_planning_pr ON managed_prs(repo,primary_requirement_id)
- WHERE kind='planning' AND state='OPEN';
+CREATE UNIQUE INDEX one_open_pr ON managed_prs(repo,task_id) WHERE state='OPEN';
+CREATE TABLE nodes (
+ name TEXT PRIMARY KEY, secret TEXT UNIQUE, mode TEXT NOT NULL DEFAULT 'ACTIVE'
+ CHECK(mode IN ('ACTIVE','PAUSED','DRAINING')), seen REAL DEFAULT 0, capabilities TEXT, error TEXT,
+ models TEXT, availability TEXT, recheck_at REAL, cache_root TEXT, worktree_root TEXT,
+ allowed_paths TEXT, path_revision TEXT, applied_path_revision TEXT
+);
+CREATE TABLE project_nodes (
+ repo TEXT NOT NULL REFERENCES projects(repo), node TEXT NOT NULL REFERENCES nodes(name),
+ allowed INTEGER NOT NULL DEFAULT 1, preference INTEGER NOT NULL DEFAULT 0,
+ repo_path TEXT, worktree_root TEXT, PRIMARY KEY(repo,node)
+);
+CREATE TABLE assignments (
+ repo TEXT NOT NULL REFERENCES projects(repo), target_id TEXT NOT NULL, node TEXT NOT NULL REFERENCES nodes(name),
+ generation INTEGER NOT NULL, stage TEXT NOT NULL, input_fingerprint TEXT NOT NULL, authority TEXT NOT NULL UNIQUE,
+ runtime TEXT NOT NULL, request TEXT NOT NULL, result TEXT, PRIMARY KEY(repo,target_id), UNIQUE(node,request)
+);
+CREATE TRIGGER revoke_task_assignment AFTER UPDATE OF generation ON task_runs
+WHEN NEW.generation != OLD.generation
+BEGIN
+ UPDATE assignments SET result='revoked' WHERE repo=NEW.repo AND target_id=NEW.task_id AND result IS NULL;
+END;
 CREATE TABLE external_jobs (
  job_key TEXT PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects(repo),
  kind TEXT NOT NULL, target TEXT NOT NULL, expected_input TEXT NOT NULL,
@@ -106,12 +137,12 @@ CREATE TABLE notification_outbox (
  state TEXT NOT NULL DEFAULT 'PENDING' CHECK(state IN ('PENDING','SENT','CANCELLED')),
  retry_after REAL, attempts INTEGER NOT NULL DEFAULT 0, delivered_parts INTEGER NOT NULL DEFAULT 0
 );
-CREATE TABLE exec_plan_tombstones (
- repo TEXT NOT NULL REFERENCES projects(repo), plan_id TEXT NOT NULL,
+CREATE TABLE task_tombstones (
+ repo TEXT NOT NULL REFERENCES projects(repo), task_id TEXT NOT NULL,
  withdrawn_revision TEXT NOT NULL, evidence TEXT NOT NULL,
- PRIMARY KEY(repo,plan_id)
+ PRIMARY KEY(repo,task_id)
 );
-CREATE INDEX runnable_plans ON exec_plans(status,repo,priority);
+CREATE INDEX runnable_tasks ON tasks(status,repo,priority);
 CREATE INDEX calls_by_scope ON agent_calls(repo,scope,role);
 CREATE INDEX pending_notifications ON notification_outbox(state,retry_after);
 """
@@ -138,8 +169,8 @@ class Store:
             if application == APPLICATION_ID:
                 self._validate(db)
                 return
-            if tables or application:
-                raise StateError('기존 DB 형식은 지원하지 않습니다. 별도 보관 후 새 DB를 초기화하세요.')
+            if tables or application or db.execute('PRAGMA user_version').fetchone()[0]:
+                raise StateError(f'{self.path} 기존 DB 형식은 지원하지 않습니다. 별도 보관 후 새 DB를 초기화하세요.')
             if db.execute('PRAGMA journal_mode=WAL').fetchone()[0].lower() != 'wal':
                 raise StateError('SQLite WAL 모드를 설정하지 못했습니다.')
             try:
@@ -150,11 +181,10 @@ class Store:
                 db.rollback()
                 raise
 
-    @staticmethod
-    def _validate(db):
+    def _validate(self,db):
         if (db.execute('PRAGMA application_id').fetchone()[0] != APPLICATION_ID
                 or db.execute('PRAGMA user_version').fetchone()[0] != SCHEMA_VERSION):
-            raise StateError('지원하지 않는 DB 스키마입니다. 운영 DB를 자동 변경하지 않습니다.')
+            raise StateError(f'{self.path} 지원하지 않는 DB 스키마입니다. 원본을 보관하고 새 --state-dir에서 init을 실행하세요.')
         if db.execute('PRAGMA journal_mode').fetchone()[0].lower() != 'wal':
             raise StateError('운영 DB가 WAL 모드가 아닙니다.')
 
@@ -189,23 +219,26 @@ class Store:
         with self.connect() as db:
             return [dict(row) for row in db.execute(sql, parameters)]
 
-    def plan(self, repo, plan_id):
+    def task(self, repo, task_id):
         rows = self.rows('SELECT p.*,r.generation,r.input_fingerprint,r.worktree,r.candidate_sha,'
                          'r.manual_mode,r.request_id,r.request_kind,r.feedback_mode,r.request_result,'
-                         'r.retry_after,r.last_error,r.published,r.progress_at,r.specification_fingerprint FROM exec_plans p JOIN exec_plan_runs r '
-                         'USING(repo,plan_id) WHERE repo=? AND plan_id=?', (repo, plan_id))
+                         'r.retry_after,r.last_error,r.published,r.progress_at,r.specification_fingerprint FROM tasks p JOIN task_runs r '
+                         'USING(repo,task_id) WHERE repo=? AND task_id=?', (repo, task_id))
         if not rows:
-            raise StateError(f'등록된 G가 없습니다: {plan_id}')
+            raise StateError(f'등록된 Task가 없습니다: {task_id}')
         return rows[0]
 
-    def register(self, repo, path, remote_url, base_branch, provider):
+    def register(self, repo, path=None, remote_url=None, base_branch=None, provider='codex'):
+        if not remote_url or not base_branch:
+            raise ValueError('remote_url과 base_branch가 필요합니다.')
+        path = None if path is None else str(path)
         request_id = uuid.uuid4().hex
         with self.transaction() as db:
             existing = db.execute('SELECT * FROM projects WHERE repo=?', (repo,)).fetchone()
             if existing and existing['request_kind'] and not existing['request_result']:
                 if (existing['request_kind'] == 'register'
                         and tuple(existing[key] for key in ('path','remote_url','base_branch','provider'))
-                        == (str(path),remote_url,base_branch,provider)):
+                        == (path,remote_url,base_branch,provider)):
                     return existing['request_id']
                 raise StateError('프로젝트에 처리 중인 요청이 있습니다.')
             db.execute('INSERT INTO projects(repo,path,remote_url,base_branch,provider,request_id,'
@@ -214,7 +247,7 @@ class Store:
                        'base_branch=excluded.base_branch,provider=excluded.provider,enabled=1,'
                        'revision=projects.revision+1,request_id=excluded.request_id,'
                        'request_kind=excluded.request_kind,feedback_mode=excluded.feedback_mode,request_result=NULL',
-                       (repo,str(path),remote_url,base_branch,provider,request_id,'register','TELEGRAM_PENDING'))
+                       (repo,path,remote_url,base_branch,provider,request_id,'register','TELEGRAM_PENDING'))
         return request_id
 
     def pause(self, repo, paused):
@@ -231,25 +264,24 @@ class Store:
             if row is None or row['request_result'] is not None:
                 return False
             if row['request_kind']=='remove':
-                pending=db.execute('SELECT plan_id,request_id FROM exec_plan_runs WHERE repo=? AND request_kind IS NOT NULL',(repo,)).fetchall()
+                pending=db.execute('SELECT task_id,request_id FROM task_runs WHERE repo=? AND request_kind IS NOT NULL',(repo,)).fetchall()
                 for request in pending:
-                    self.finish_request_in(db,repo,request['plan_id'],request['request_id'],'프로젝트 등록 해제로 요청이 종료됐습니다. 작업물은 보존합니다.')
-                db.execute("UPDATE exec_plan_runs SET manual_mode=NULL WHERE repo=? AND manual_mode='PREPARING'",(repo,))
+                    self.finish_request_in(db,repo,request['task_id'],request['request_id'],'프로젝트 등록 해제로 요청이 종료됐습니다. 작업물은 보존합니다.')
             self.notify(db,f'cli:{repo}:{request_id}',repo,'project',result)
             db.execute('UPDATE projects SET request_kind=NULL,request_result=?,last_error=NULL WHERE repo=? AND request_id=?',
                        (result,repo,request_id))
             return True
 
-    def acknowledge_output(self,repo,plan_id,request_id):
+    def acknowledge_output(self,repo,task_id,request_id):
         with self.transaction() as db:
-            row=db.execute('SELECT * FROM exec_plan_runs WHERE repo=? AND plan_id=? AND request_id=?',
-                           (repo,plan_id,request_id)).fetchone()
+            row=db.execute('SELECT * FROM task_runs WHERE repo=? AND task_id=? AND request_id=?',
+                           (repo,task_id,request_id)).fetchone()
             if row is None or row['request_result'] is None:
                 return
-            db.execute("UPDATE exec_plan_runs SET feedback_mode='CLI_FINAL' WHERE repo=? AND plan_id=? AND request_id=?",
-                       (repo,plan_id,request_id))
+            db.execute("UPDATE task_runs SET feedback_mode='CLI_FINAL' WHERE repo=? AND task_id=? AND request_id=?",
+                       (repo,task_id,request_id))
             db.execute("UPDATE notification_outbox SET state='CANCELLED',payload=NULL WHERE event_key=? AND state='PENDING'",
-                       (f'cli:{repo}:{plan_id}:{request_id}',))
+                       (f'cli:{repo}:{task_id}:{request_id}',))
 
     def paused(self, repo):
         return bool(self.rows("SELECT 1 FROM pause_scopes WHERE repo IN ('*',?) AND paused=1", (repo,)))
@@ -270,141 +302,130 @@ class Store:
         db.execute('INSERT INTO notification_outbox(event_key,repo,scope,payload,silent) VALUES(?,?,?,?,?) '
                    'ON CONFLICT(event_key) DO NOTHING', (event_key,repo,scope,redact_secrets(message),int(silent)))
 
-    def request(self, repo, plan_id, kind, *, reserve_only=False):
+    def request(self, repo, task_id, kind):
         if kind not in ('unblock','manual_start','manual_complete'):
-            raise ValueError('지원하지 않는 G 요청입니다.')
+            raise ValueError('지원하지 않는 Task 요청입니다.')
         with self.transaction() as db:
             if not db.execute('SELECT 1 FROM projects WHERE repo=? AND enabled=1',(repo,)).fetchone():
                 raise StateError('등록이 활성화된 프로젝트에만 요청할 수 있습니다.')
-            row = db.execute('SELECT p.status,p.draft,r.* FROM exec_plans p JOIN exec_plan_runs r '
-                             'USING(repo,plan_id) WHERE repo=? AND plan_id=?', (repo,plan_id)).fetchone()
+            row = db.execute('SELECT p.status,p.wait_reason,p.ready_at,r.* FROM tasks p JOIN task_runs r '
+                             'USING(repo,task_id) WHERE repo=? AND task_id=?', (repo,task_id)).fetchone()
             if row is None:
-                raise StateError('base에 확정된 G가 없습니다.')
+                raise StateError('base에 확정된 Task가 없습니다.')
             if row['request_kind']:
                 if row['request_kind'] == kind and not row['request_result']:
                     return row['request_id']
-                raise StateError('해당 G의 이전 요청이 아직 정리되지 않았습니다.')
-            if row['status'] in TERMINAL or row['draft']:
-                raise StateError('완료·취소·draft G에는 요청할 수 없습니다.')
+                raise StateError('해당 Task의 이전 요청이 아직 정리되지 않았습니다.')
+            if row['status'] in TERMINAL:
+                raise StateError('완료·취소 Task에는 요청할 수 없습니다.')
             if kind == 'unblock' and row['status'] != 'BLOCKED':
-                raise StateError('unblock은 BLOCKED G에만 요청할 수 있습니다.')
+                raise StateError('unblock은 BLOCKED Task에만 요청할 수 있습니다.')
             if kind == 'manual_start':
+                if db.execute("SELECT 1 FROM pause_scopes WHERE repo IN ('*',?) AND paused=1",(repo,)).fetchone():
+                    raise StateError('일시중지 상태입니다.')
                 if row['status'] != 'READY' or row['manual_mode'] is not None:
-                    raise StateError('자동 실행이 예약되지 않은 READY G만 수동 준비할 수 있습니다.')
-                dependencies = json.loads(db.execute('SELECT depends_on FROM exec_plans '
-                                                     'WHERE repo=? AND plan_id=?', (repo,plan_id)).fetchone()[0])
-                for predecessor in dependencies:
-                    result = db.execute('SELECT status FROM exec_plans WHERE repo=? AND plan_id=?',
-                                        (repo,predecessor)).fetchone()
-                    if result is None or result[0] != 'MERGED':
-                        raise StateError(f'선행 PR Merge가 필요합니다: {predecessor}')
+                    raise StateError('자동 실행이 예약되지 않은 READY Task만 수동 준비할 수 있습니다.')
+                if row['ready_at'] is None or row['wait_reason']:
+                    raise StateError('문서 확인과 선행 작업 완료가 필요합니다.')
             if kind == 'manual_complete' and row['manual_mode'] != 'MANUAL_WORKING':
                 raise StateError('수동 Git 준비가 완료되지 않았습니다.')
             request_id = uuid.uuid4().hex
-            if reserve_only and kind=='manual_start':
-                db.execute("UPDATE exec_plan_runs SET manual_mode='MANUAL_WORKING' WHERE repo=? AND plan_id=?",(repo,plan_id))
+            if kind=='manual_start':
+                db.execute("UPDATE task_runs SET manual_mode='MANUAL_WORKING' WHERE repo=? AND task_id=?",(repo,task_id))
                 return request_id
-            db.execute('UPDATE exec_plan_runs SET request_id=?,request_kind=?,feedback_mode=?,request_result=NULL,'
-                       'request_sequence=request_sequence+1,request_generation=generation,manual_mode=CASE WHEN ? THEN ? ELSE manual_mode END '
-                       'WHERE repo=? AND plan_id=? AND generation=?',
-                       (request_id,kind,'TELEGRAM_PENDING',kind=='manual_start','PREPARING',repo,plan_id,row['generation']))
+            db.execute('UPDATE task_runs SET request_id=?,request_kind=?,feedback_mode=?,request_result=NULL,'
+                       'request_sequence=request_sequence+1,request_generation=generation '
+                       'WHERE repo=? AND task_id=? AND generation=?',
+                       (request_id,kind,'TELEGRAM_PENDING',repo,task_id,row['generation']))
             return request_id
 
-    def finish_request(self, repo, plan_id, request_id, result, *, cli_final=False,
+    def finish_request(self, repo, task_id, request_id, result, *, cli_final=False,
                        manual_mode=None, worktree=None):
         with self.transaction() as db:
-            return self.finish_request_in(db,repo,plan_id,request_id,result,cli_final=cli_final,
+            return self.finish_request_in(db,repo,task_id,request_id,result,cli_final=cli_final,
                                           manual_mode=manual_mode,worktree=worktree)
 
-    def finish_request_in(self,db,repo,plan_id,request_id,result,*,cli_final=False,manual_mode=None,worktree=None):
-        row = db.execute('SELECT * FROM exec_plan_runs WHERE repo=? AND plan_id=? AND request_id=?',
-                         (repo,plan_id,request_id)).fetchone()
+    def finish_request_in(self,db,repo,task_id,request_id,result,*,cli_final=False,manual_mode=None,worktree=None):
+        row = db.execute('SELECT * FROM task_runs WHERE repo=? AND task_id=? AND request_id=?',
+                         (repo,task_id,request_id)).fetchone()
         if row is None or row['request_result'] is not None:
             return False
         feedback = 'CLI_FINAL' if cli_final else row['feedback_mode']
         if feedback == 'TELEGRAM_PENDING':
-            self.notify(db,f'cli:{repo}:{plan_id}:{request_id}',repo,plan_id,result)
-        db.execute('UPDATE exec_plan_runs SET request_result=?,feedback_mode=?,request_kind=NULL,'
+            self.notify(db,f'cli:{repo}:{task_id}:{request_id}',repo,task_id,result)
+        db.execute('UPDATE task_runs SET request_result=?,feedback_mode=?,request_kind=NULL,'
                    'manual_mode=COALESCE(?,manual_mode),worktree=COALESCE(?,worktree) '
-                   'WHERE repo=? AND plan_id=? AND request_id=?',
-                   (result,feedback,manual_mode,worktree,repo,plan_id,request_id))
+                   'WHERE repo=? AND task_id=? AND request_id=?',
+                   (result,feedback,manual_mode,worktree,repo,task_id,request_id))
         return True
 
-    def claim(self, repo, plan_id, expected_status, next_status, fingerprint, *, transaction=None):
+    def claim(self, repo, task_id, expected_status, next_status, fingerprint, *, transaction=None):
         with (self.transaction() if transaction is None else nullcontext(transaction)) as db:
             if not db.execute('SELECT 1 FROM projects WHERE repo=? AND enabled=1',(repo,)).fetchone():
                 return None
             if db.execute("SELECT 1 FROM pause_scopes WHERE repo IN ('*',?) AND paused=1", (repo,)).fetchone():
                 return None
-            row = db.execute('SELECT r.* FROM exec_plan_runs r JOIN exec_plans p USING(repo,plan_id) '
-                             'WHERE repo=? AND plan_id=? AND p.status=? AND p.draft=0 '
+            row = db.execute('SELECT r.* FROM task_runs r JOIN tasks p USING(repo,task_id) '
+                             'WHERE repo=? AND task_id=? AND p.status=? AND p.wait_reason IS NULL AND p.ready_at IS NOT NULL '
                              'AND (r.retry_after IS NULL OR r.retry_after<=?)',
-                             (repo,plan_id,expected_status,time.time())).fetchone()
-            if row is None or row['manual_mode'] in ('PREPARING','MANUAL_WORKING'):
+                             (repo,task_id,expected_status,time.time())).fetchone()
+            if row is None or row['manual_mode']=='MANUAL_WORKING':
                 return None
-            if next_status in ('WORKING','VERIFYING','REVIEWING'):
-                dependencies = json.loads(db.execute('SELECT depends_on FROM exec_plans '
-                                                     'WHERE repo=? AND plan_id=?',(repo,plan_id)).fetchone()[0])
-                for predecessor in dependencies:
-                    previous = db.execute('SELECT status FROM exec_plans WHERE repo=? AND plan_id=?',
-                                          (repo,predecessor)).fetchone()
-                    if previous is None or previous[0] != 'MERGED':
-                        return None
-            changed = db.execute('UPDATE exec_plans SET status=? WHERE repo=? AND plan_id=? AND status=?',
-                                 (next_status,repo,plan_id,expected_status)).rowcount
+            changed = db.execute('UPDATE tasks SET status=? WHERE repo=? AND task_id=? AND status=?',
+                                 (next_status,repo,task_id,expected_status)).rowcount
             if not changed:
                 return None
             generation = row['generation'] + 1
             previous=row['last_error'] if expected_status==next_status and row['input_fingerprint']==fingerprint else None
-            db.execute('UPDATE exec_plan_runs SET generation=?,input_fingerprint=?,retry_after=NULL,last_error=? '
-                       'WHERE repo=? AND plan_id=?', (generation,fingerprint,previous,repo,plan_id))
+            db.execute('UPDATE task_runs SET generation=?,input_fingerprint=?,retry_after=NULL,last_error=? '
+                       'WHERE repo=? AND task_id=?', (generation,fingerprint,previous,repo,task_id))
             if expected_status=='READY':
-                db.execute('UPDATE exec_plan_runs SET progress_at=? WHERE repo=? AND plan_id=?',(time.time(),repo,plan_id))
+                db.execute('UPDATE task_runs SET progress_at=? WHERE repo=? AND task_id=?',(time.time(),repo,task_id))
             return generation
 
-    def apply(self, repo, plan_id, generation, fingerprint, expected_status, next_status, *,
-              candidate_sha=None, evidence=None, stage=None, success=True, reason=None):
-        with self.transaction() as db:
-            row = db.execute('SELECT p.status,r.* FROM exec_plans p JOIN exec_plan_runs r USING(repo,plan_id) '
-                             'WHERE repo=? AND plan_id=?', (repo,plan_id)).fetchone()
+    def apply(self, repo, task_id, generation, fingerprint, expected_status, next_status, *,
+              candidate_sha=None, evidence=None, stage=None, success=True, reason=None, transaction=None):
+        with (self.transaction() if transaction is None else nullcontext(transaction)) as db:
+            row = db.execute('SELECT p.status,p.wait_reason,r.* FROM tasks p JOIN task_runs r USING(repo,task_id) '
+                             'WHERE repo=? AND task_id=?', (repo,task_id)).fetchone()
             if (row is None or row['generation'] != generation or row['input_fingerprint'] != fingerprint
                     or row['status'] != expected_status):
                 return False
-            db.execute('UPDATE exec_plans SET status=?,block_reason=? WHERE repo=? AND plan_id=?',
-                       (next_status,reason,repo,plan_id))
+            db.execute('UPDATE tasks SET status=?,block_reason=? WHERE repo=? AND task_id=?',
+                       (next_status,reason,repo,task_id))
             if success and (stage or candidate_sha):
-                db.execute('UPDATE exec_plan_runs SET last_error=NULL WHERE repo=? AND plan_id=?',(repo,plan_id))
+                db.execute('UPDATE task_runs SET last_error=NULL WHERE repo=? AND task_id=?',(repo,task_id))
             if row['status']=='BLOCKED' or next_status in ('PR_OPEN','MERGED') or candidate_sha and candidate_sha!=row['candidate_sha']:
-                self.cancel_notifications(db,repo,plan_id)
+                self.cancel_notifications(db,repo,task_id)
             if candidate_sha:
-                db.execute('UPDATE exec_plan_runs SET progress_at=CASE WHEN candidate_sha IS NULL OR candidate_sha!=? '
-                           'THEN ? ELSE progress_at END WHERE repo=? AND plan_id=?',(candidate_sha,time.time(),repo,plan_id))
-                db.execute('UPDATE exec_plan_runs SET candidate_sha=? WHERE repo=? AND plan_id=?',
-                           (candidate_sha,repo,plan_id))
+                db.execute('UPDATE task_runs SET progress_at=CASE WHEN candidate_sha IS NULL OR candidate_sha!=? '
+                           'THEN ? ELSE progress_at END WHERE repo=? AND task_id=?',(candidate_sha,time.time(),repo,task_id))
+                db.execute('UPDATE task_runs SET candidate_sha=? WHERE repo=? AND task_id=?',
+                           (candidate_sha,repo,task_id))
             if next_status=='PR_OPEN':
-                db.execute('UPDATE exec_plan_runs SET progress_at=? WHERE repo=? AND plan_id=?',(time.time(),repo,plan_id))
+                db.execute('UPDATE task_runs SET progress_at=? WHERE repo=? AND task_id=?',(time.time(),repo,task_id))
             if stage:
                 if evidence is None:
                     raise ValueError('검증 근거가 필요합니다.')
                 db.execute('INSERT INTO validation_receipts VALUES(?,?,?,?,?,?,?) '
-                           'ON CONFLICT(repo,plan_id,stage) DO UPDATE SET input_fingerprint=excluded.input_fingerprint,'
+                           'ON CONFLICT(repo,target_id,stage,input_fingerprint) DO UPDATE SET input_fingerprint=excluded.input_fingerprint,'
                            'generation=excluded.generation,success=excluded.success,evidence=excluded.evidence',
-                           (repo,plan_id,stage,fingerprint,generation,int(success),evidence))
+                           (repo,task_id,stage,fingerprint,generation,int(success),evidence))
             return True
 
-    def cancel(self, repo, plan_id, revision, evidence):
-        with self.transaction() as db:
-            changed = db.execute("UPDATE exec_plans SET status='CANCELLED',block_reason=NULL "
-                                 "WHERE repo=? AND plan_id=? AND status NOT IN ('MERGED','CANCELLED')",
-                                 (repo,plan_id)).rowcount
+    def cancel(self, repo, task_id, revision, evidence, *, transaction=None):
+        with (self.transaction() if transaction is None else nullcontext(transaction)) as db:
+            changed = db.execute("UPDATE tasks SET status='CANCELLED',block_reason=NULL "
+                                 "WHERE repo=? AND task_id=? AND status NOT IN ('MERGED','CANCELLED')",
+                                 (repo,task_id)).rowcount
             if changed:
-                db.execute('UPDATE exec_plan_runs SET generation=generation+1,worker_result=NULL WHERE repo=? AND plan_id=?',
-                           (repo,plan_id))
-                db.execute('INSERT INTO exec_plan_tombstones VALUES(?,?,?,?) ON CONFLICT DO NOTHING',
-                           (repo,plan_id,revision,evidence))
+                db.execute('UPDATE task_runs SET generation=generation+1,worker_result=NULL WHERE repo=? AND task_id=?',
+                           (repo,task_id))
+                db.execute('INSERT INTO task_tombstones VALUES(?,?,?,?) ON CONFLICT DO NOTHING',
+                           (repo,task_id,revision,evidence))
                 db.execute("UPDATE notification_outbox SET state='CANCELLED',payload=NULL "
-                           "WHERE repo=? AND scope=? AND state='PENDING'", (repo,plan_id))
-                row=db.execute('SELECT request_id,request_kind FROM exec_plan_runs WHERE repo=? AND plan_id=?',(repo,plan_id)).fetchone()
+                           "WHERE repo=? AND scope=? AND state='PENDING'", (repo,task_id))
+                row=db.execute('SELECT request_id,request_kind FROM task_runs WHERE repo=? AND task_id=?',(repo,task_id)).fetchone()
                 if row['request_kind']:
-                    self.finish_request_in(db,repo,plan_id,row['request_id'],f'{plan_id} 요청 종료: 작업의 확정 철회로 취소됐습니다.')
+                    self.finish_request_in(db,repo,task_id,row['request_id'],f'{task_id} 요청 종료: 작업의 확정 철회로 취소됐습니다.')
             return bool(changed)

@@ -1,8 +1,10 @@
 # Architecture
 
-> **문서 상태 — 재구현 설계.** [PRODUCT.md](PRODUCT.md)의 정책을 구현하는 구조와 데이터 계약이다. 신규 DB 전용이며 전환 절차와 실행 조건은 [운영 안내](OPERATIONS.md)를 따른다.
+## Summary
 
-> **상시 실행** — [Master와 Node](design/multi-node.md)가 배정·인계와 원격 실행 경계를 정의한다. 아래 환경별 상태 관리·CLI 직접 접근·고정 역할은 기존 일회 실행에 한정한다. 두 실행 방식의 상태 경로를 분리한다.
+전환 브랜치의 단독 실행은 설치본에서 [공통 조율 엔진](../loop_manager_internal/application/master.py)을 호출한다. 상시 실행은 같은 엔진 앞에 [v2 전송 계층](../loop_manager_internal/application/cluster.py)을 둔다. [Git 관측](../loop_manager_internal/catalog/workflow.py)은 기존 bare mirror에서 전체 문서와 첫 부모 이력을 읽고 스킬의 순수 파서를 직접 로드한다. 구현 PR 식별·의견·사용량은 [별도 모듈](../loop_manager_internal/git/implementation.py)이 담당한다.
+
+> 3절의 v4 저장 계약과 11절의 갱신 계약을 적용한다. 나머지 절은 전환 전 구조이며 단계별로 교체한다.
 
 ## 1. 구조와 책임
 
@@ -44,33 +46,18 @@ Observer는 원격 base·Requirement별 Git Blob OID·G 정의·PR 상태를 구
 
 ## 3. SQLite와 상태 저장 설계
 
-**실행·명세·검증·복구에 필요한 상태만 저장하는 단일 SQLite 스키마**를 사용한다.
+[SQLite v4 DDL](../loop_manager_internal/storage/state.py)은 단독·상시 실행에서 동일하다. Git·GitHub 조회 후 짧은 쓰기 트랜잭션으로 상태를 반영한다. 프로젝트의 로컬 경로는 선택 사항이다. 구 DB를 자동 변경하지 않는다.
 
-- `(repo, plan_id)`와 원격 URL·Commit SHA를 안정적인 연결 키로 사용한다.
-- 프로젝트·문서의 확정 정의와 작업 실행 주기·Agent 호출·외부 게시 의도를 분리한다.
-- 동일 사실을 `projects`와 `exec_plans`, 여러 복구 테이블에 동시에 복제하지 않는다.
-- 필요한 성공 근거와 재시도 상태만 지속 저장한다. 실행 중 로그·snapshot·임시 파일은 필요할 때만 사용하고, 완료 뒤 확정 근거는 **작은 SQLite 값으로만** 보관한다. 별도 로그·Receipt 파일을 최종 보존하지 않는다.
-- 원격 진실은 GitHub와 Git에 남긴다. SQLite가 없어도 원격 자료에서 안전하게 복원할 수 있어야 한다.
-- **완료·취소한 G의 불필요한 실행 로그·세션·Checkpoint·호출별 토큰·임시 데이터는 정리**한다. R 완료·철회 뒤에도 불필요해진 판단 원본을 정리한다. 원격 PR·Archive 근거와 재실행 방지 ID, 필요한 전송 사건만 유지한다.
-- 각 테이블은 단일 책임과 실제 복구 필요성을 기준으로 유지한다.
+| 테이블 | 원본과 보존 기준 |
+|---|---|
+| `requirements`, `tasks`, `task_tombstones` | 저장소별 ID와 소속을 고정한다. 의존 목록은 Git 원문에서 다시 만든다. 공용 파서가 병합·보관 근거를 반영해 대기 사유와 준비 시각을 결정하며, 자동 배정과 수동 예약은 같은 판정을 사용한다. 철회 행과 취소 ID를 보존한다. |
+| `task_runs`, `requirement_reviews`, `verified_commits` | 실행 세대·입력·후보·병합 HEAD와 작업 경로, 검토·공유 검증 근거를 나눈다. 최종 검토와 보관 처리는 2-3에서 연결한다. |
+| `managed_prs`, `agent_calls` | PR 하나당 Task 하나, Task당 열린 PR은 최대 하나다. 호출 ID별 사용량 행은 임시 파일 정리 뒤에도 남긴다. |
+| `projects`, `nodes`, `project_nodes`, `pause_scopes` | 프로젝트와 Node 설정, 경로·가용 상태·일시정지 범위를 저장한다. |
+| `assignments`, `validation_receipts` | [배정 권한과 보고](design/multi-node.md#summary)를 확인하고 단계 결과와 다음 상태를 함께 기록한다. |
+| `external_jobs`, `notification_outbox` | 외부 작업 의도와 전송 사건을 고유 키로 구분한다. |
 
-### 주요 테이블과 역할
-
-아래는 구현의 책임 계약이다. DDL·인덱스·제약은 [상태 저장소](../loop_manager_internal/storage/state.py)에 정의하며 불필요하게 새 테이블을 늘리지 않는다.
-
-| 테이블 | 주요 키·필드 | 목적 |
-|---|---|---|
-| `projects` | `repo`, `base_branch`, 등록·Provider 설정 | 프로젝트 설정 |
-| `pause_scopes` | `(repo, scope)`, 전체·프로젝트 범위의 최신 pause 상태·변경 순번 | CLI의 일시중지·재개와 runtime의 작업 진입 제어 |
-| `exec_plans` | `(repo, plan_id)`, 정의 필드, **`primary_requirement_id`**, `sources`, `status`, `branch`, `pr_url` | G 식별·주 R 소속·다른 R과 공유 관계·현재 상태 |
-| `requirement_states` | `(repo, requirement_id)`, `source_path`, `last_planned_source_oid`, `last_planned_base_sha`, 최종 충족 판단·근거 | R별 마지막 계획 revision과 완료 판단을 한곳에 보관 |
-| `exec_plan_runs` | `(repo, plan_id)`, `generation`, `input_fingerprint`, `worktree`, `retry_after`, `last_error`, `manual_mode`, **`request_id`, `request_kind`, `feedback_mode`, `request_result`** | G 실행 세대·수동 예약·후속 요청·비동기 CLI 결과. 실행 단계 중복 없음 |
-| `agent_calls` | `invocation_id`, `repo`, `scope`, `role`, `provider`, `model`, `session_id`, 지침 해시·토큰 | 세션·호출 중복 방지·모델별 집계 |
-| `validation_receipts` | `repo`, `plan_id`, `stage`, `input_fingerprint`, `generation`, 결과·근거 | Verify·Review 성공 재사용 |
-| `managed_prs` | `repo`, `pr_number`, 종류·계획 PR의 **주 R-ID**·연결 G-ID 목록·head/base·Draft·Closed·충돌 관측 | 주 R별 계획 PR 하나와 구현 G별 PR 관측·연결 |
-| `external_jobs` | 고유 작업 키, `repo`, 종류·대상·입력·상태·원격 확인 결과 | 중단 복구가 필요한 미완료 게시·Archive·정리만 기록 |
-| `notification_outbox` | 고유 사건 키·전송 상태 | Telegram 재시도·중복 억제 |
-| `exec_plan_tombstones` | `(repo, plan_id)`, 철회 revision·근거 | 취소 G-ID 재사용 방지 |
+아래 CLI 표는 전환 전 구조다.
 
 ### 단일 SQLite WAL과 CLI 직접 접근
 
@@ -294,15 +281,9 @@ DB 없는 새 환경에서는 Repository·base·활성/보관 문서·`loop-mana
 
 ## 11. 자체 runtime 선택과 갱신
 
-상시 실행에서는 [Master의 브랜치 추적과 Node의 버전 동기화](design/multi-node.md#자동-갱신)를 적용한다. 두 실행 형태 모두 Git 커밋별 격리 설치와 구문 검사를 사용한다. 아래의 base 선택과 단계별 변경 감지는 일회 실행 기준이다.
+단독 실행은 원격 부트스트랩 없이 설치본을 사용한다. [상시 자동 갱신](design/multi-node.md#자동-갱신)은 Master의 지정 브랜치와 Node의 자체 origin을 사용한다. 격리 사본은 `skills/product-design/scripts/`까지 구문을 확인하고 실행 지문에 포함한다. `docs/PLANS.md`는 실행 입력에서 제외한다.
 
-Bootstrap은 자신의 등록 원격 base에서 **검증된 실행 revision**을 선택한다. 사용자 기본 checkout이나 G의 Worktree는 실행 코드 원본이 아니다. 선택 runtime의 경로·Repository·SHA가 실제로 일치하는지만 확인하며, 다른 Worktree 변화나 과거 scope snapshot을 차단 조건으로 삼지 않는다.
-
-원격 실행 코드·스크립트·의존성·내장 스킬(`skills/`)·공통/역할별 `docs/AGENTS.*.md`의 실질적인 변화는 **새 단계 진입 시점에** 확인한다. 중복 조회는 마지막 성공 관측으로 억제하고 자원·사용량·PR 대기에는 변경 감시용 polling을 수행하지 않는다. Requirement·Task·설계 문서만의 수정이나 SHA 변경 자체는 runtime 갱신 조건이 아니다.
-
-갱신 필요가 확정되면 새 Agent·Verify·게시 단계의 배정을 멈추고 진행 중 호출의 안전한 반환·Checkpoint·상태 저장 뒤 최신 runtime으로 인계한다. 진행 중 호출을 강제 종료하지 않으며 G의 PR Merge도 기다리지 않는다. 자기 runtime 갱신은 새 기능 자동 개발·PR Merge와 별개의 동작이다.
-
-Bootstrap은 runtime 준비 잠금 안에서 호출별 사용 표식을 만들고 자식 실행이 끝나면 제거한다. 정상 run 종료 후에는 현재 revision과 사용 표식이 있는 revision을 제외하고, 준비 잠금 아래 원격·HEAD·로컬 변경·미게시 이력을 확인해 이전 복사본을 정리한다. 실행 시 Python bytecode 생성을 끄고 이전 복사본의 일반적인 Python 캐시만 허용한다.
+서비스 자식의 종료 코드가 0이고 해당 호출의 난수와 실행 revision에 맞는 인계 파일을 확인했을 때만 다음 갱신을 진행한다. 일반 종료와 실패는 그대로 반환한다. 원격 Node는 전환할 때 Master의 지문을 다시 확인한다.
 
 ## 12. 모델 사용량과 PR 본문
 

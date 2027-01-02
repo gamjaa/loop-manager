@@ -403,10 +403,18 @@ Manager는 필수 Verify 실행 전에 원격 `base`와 후보의 **필수 Verif
 
 ### 2-1. 문서 판정, 신규 저장·통신 계약과 공통 엔진 골격
 
-- [ ] 1단계와 같은 예제에서 파싱·ID·의존성 판정이 일치하고 `skills/product-design/scripts/`를 직접 공유한다(`version(root)`·`revision_runtime`에 포함, 실행 버전 계산과 격리 사본에서 `docs/PLANS.md` 의존 제거). Git 원문으로 의존 관계 캐시를 재구성할 수 있다.
-- [ ] 구현 PR 관측·피드백·사용량 처리를 계획 PR 코드에서 분리했다. 중앙 계정 관리(`[accounts]`·`account_limits`)와 `launcher.py` 단독 자가 부트스트랩을 제거했다.
-- [ ] 신규 SQLite v4(`projects` 로컬 `path` 비필수, `project_nodes`·`task_runs`·`agent_calls`·`nodes`의 3·4단계 확장 필드 포함)와 프로토콜 v2를 구축하고, 단독·Master DB 구분을 `assignments` 테이블 유무가 아닌 `LOOP_MASTER_URL`·잠금 기준으로 전환했다. 호환되지 않는 구 DB와 폐기된 설정 키(`[loop] mode`, `max_workers`, `[accounts]`, `[*.roles] planner`, `[owner/repo]` INI 섹션)는 원본을 보존하고 조치를 안내한다.
-- [ ] [공통 계약](#2-1에서-고정할-공통-계약)에 따라 로컬 Node와 v2의 동일·중복·이전 세대 보고를 대조했다. 공용 파서만 변경해도 실행 버전이 달라지고 `HANDOFF_EXIT` 제거 뒤에도 Master 갱신과 원격 Node 동기화가 유지된다.
+- [x] 1단계와 같은 예제에서 파싱·ID·의존성 판정이 일치하고 `skills/product-design/scripts/`를 직접 공유한다(`version(root)`·`revision_runtime`에 포함, 실행 버전 계산과 격리 사본에서 `docs/PLANS.md` 의존 제거). Git 원문으로 의존 관계 캐시를 재구성할 수 있다.
+- [x] 구현 PR 관측·피드백·사용량 처리를 계획 PR 코드에서 분리했다. 중앙 계정 관리(`[accounts]`·`account_limits`)와 `launcher.py` 단독 자가 부트스트랩을 제거했다.
+- [x] 신규 SQLite v4(`projects` 로컬 `path` 비필수, `project_nodes`·`task_runs`·`agent_calls`·`nodes`의 3·4단계 확장 필드 포함)와 프로토콜 v2를 구축하고, 단독·Master DB 구분을 `assignments` 테이블 유무가 아닌 `LOOP_MASTER_URL`·잠금 기준으로 전환했다. 호환되지 않는 구 DB와 폐기된 설정 키(`[loop] mode`, `max_workers`, `[accounts]`, `[*.roles] planner`, `[owner/repo]` INI 섹션)는 원본을 보존하고 조치를 안내한다.
+- [x] [공통 계약](#2-1에서-고정할-공통-계약)에 따라 로컬 Node와 v2의 동일·중복·이전 세대 보고를 대조했다. 공용 파서만 변경해도 실행 버전이 달라지고 `HANDOFF_EXIT` 제거 뒤에도 Master 갱신과 원격 Node 동기화가 유지된다.
+
+#### 2-1 검증과 인계
+
+- `transition/document-workflow`에서 `./scripts/verify.ps1` 통과. WSL 전체 140개 통과, Windows 핵심 회귀 100개 통과·9개 건너뜀.
+- 재점검에서 새 DB의 철회 전 병합 이력으로 실제 배정이 가능한지, 선행 근거가 사라지거나 실행 버전이 바뀌면 이전 권한을 회수하는지 확인했다. 개명과 삭제 후 ID 재사용을 구별하고 불완전한 PR 응답으로 취소를 확정하지 않는 회귀도 포함했다.
+- [공유 예제 대조](../../tests/test_rewrite_catalog.py)와 [Git 원문 재관측](../../tests/test_rewrite_git.py)으로 순환·병합·철회·조회 실패와 캐시 재구성을 확인했다. [v4 저장소](../../tests/test_rewrite_state.py)에서 구 DB·설정 원본 보존과 경합을 확인했다.
+- [단독 실행](../../tests/test_rewrite_coordinator.py)과 [v2](../../tests/test_cluster.py)는 모의 실행기를 사용했다. 루프백 HTTP와 임시 Git 원격의 Master·Node 격리 실행은 실제 프로세스로 확인했다. GitHub PR·의견·보관 근거는 모의 입력이다. 실계정 호출·게시·배포는 하지 않았다.
+- 다음은 2-2다. `application/node.py`의 `execute`에 Worker·재점검·Verify·Reviewer를 연결하고 `Master.pull`의 우선순위 상속과 `PUBLISH` 대기 이후 구현 PR 게시를 구현한다. Provider 교체는 3단계, mirror 교체는 4단계에 둔다.
 
 ### 2-2. 단독 실행과 구현 PR
 

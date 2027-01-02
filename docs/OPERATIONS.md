@@ -1,6 +1,16 @@
 # 운영 안내
 
+## 전환 환경 준비
+
+2-1은 개발 검증용이다. 기존 DB·설정·작업물은 보존하고 [설정 예제](../config/config.ini.example)를 별도 파일로 복사한다. `[loop] max_ai_calls`는 1~128이고 `verify_timeout_seconds`는 양수다. `mode`·`max_workers`·`[accounts]`·Planner 역할·프로젝트별 INI 절·`[node:이름]`을 사용하면 시작 시 파일과 수정 방법을 안내한다.
+
+새 `--state-dir`에서 `init`으로 SQLite v4를 준비한다. 이전 DB는 이관하지 않는다. `add https://github.com/owner/repo.git --base main`으로 프로젝트를 등록하면 Master의 로컬 checkout 경로가 필요 없다. 관측용 Git mirror는 사용한다. 단독 실행과 Master는 같은 상태 경로에서 동시에 실행할 수 없다. 관리 CLI는 `LOOP_MASTER_URL`이 있으면 원격 API를 사용한다.
+
+실제 단계 실행기를 연결하기 전까지 기본 Node는 역할을 광고하지 않는다. [검증 범위와 다음 단계](proposals/phase-2-execution-engine-and-workflow.md#완료-체크리스트)를 확인한다.
+
 ## 상시 실행과 Node 연결
+
+> 아래는 전환 전 운영 절차다. 기존 설정과 명령을 v4 환경에 적용하지 않는다.
 
 [멀티 노드 설계](design/multi-node.md)에 따라 자동 갱신을 지원하는 Loop Manager와 각 환경의 `config/config.ini`를 준비한다. 기존 스케줄러와 실행을 중지하고 미게시 변경을 보존한다. 스키마 3 전용 새 상태 경로를 사용한다. 이전 DB는 자동 이관하지 않는다. 아래 예시에서 Python은 설치한 실행 환경의 Python으로 바꾼다.
 
@@ -22,40 +32,6 @@ python loop_manager.py --state-dir ./master-state master --update-branch develop
 - 이 기능이 없는 기존 Master와 Node는 처음 한 번 직접 갱신하고 재시작한다. 이후 각 Node는 기존 `node build` 명령으로 연결하면 된다. 모든 호스트에서 자신의 Git `origin`으로 Master 커밋을 읽을 수 있어야 한다.
 - Master는 시작 시와 약 60초마다 조회한다. 시작 시에는 로컬 HEAD가 같아도 격리 사본을 사용한다. 갱신 준비에 실패하면 기존 버전을 유지하고 재시도한다. 전환 시 신규 배정을 멈추고 로컬 호출이 반환된 뒤 API 연결이 잠시 끊길 수 있다. Node는 게시되지 않은 커밋이나 지문 불일치 등으로 준비에 실패하면 30초 뒤 재시도한다. 지속되면 실행 로그와 각 설치의 `git remote get-url origin`, Master의 미커밋 변경을 확인한다.
 - 설치 폴더와 로컬 설정은 유지한다. Python·Git·AI CLI 등 외부 도구의 설치와 DB 스키마 이전은 자동 갱신 범위에 포함되지 않는다.
-
-### 배정 정책 예시
-
-Master의 설정에서 프로젝트별로 허용 목록과 선호 순서, Worker 수, 실행 환경을 지정한다. 선택한 Node에서 G의 Worker·Verify·Reviewer를 모두 실행할 수 있어야 한다. OS 이름은 소문자 `windows`, `linux`, `darwin` 등을 사용한다. 도구 목록은 설치 상태에 맞게 직접 선언한다.
-
-```ini
-[owner/repo]
-nodes = local build
-prefer = build local
-workers = 1
-tools = git
-
-[owner/repo/G-001]
-os = linux
-tools = java
-
-[node:build]
-codex = personal
-
-[node:local]
-codex = personal
-
-[accounts]
-codex/personal = 2
-```
-
-각 Node의 설정에는 실행할 역할·도구·Provider를 지정한다. 로컬 Node 설정은 Master 설정의 `[node:local]`에 둔다. `[loop]`의 `max_workers`는 Node의 AI 동시 실행 한도다. 계정 그룹을 생략한 Node들은 Provider별 `default` 그룹을 공유한다.
-
-```ini
-[node:build]
-roles = planner worker verify reviewer archive
-tools = git java
-providers = codex
-```
 
 ### 제어와 복구
 

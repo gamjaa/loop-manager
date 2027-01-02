@@ -1,10 +1,8 @@
 # Loop Manager
 
-Requirement에서 계획 PR을 제안하고, base에 확정된 Task를 Worker → 필수 Verify → Reviewer → 구현 PR로 처리한다. 최종 Merge와 중요한 제품 결정은 사용자가 맡는다. 상시 실행 [Master와 Node](docs/OPERATIONS.md#상시-실행과-node-연결) 또는 기존 일회 실행을 사용하며 SQLite·원격 Git·GitHub로 중단된 작업을 재관측한다.
+이 전환 브랜치는 [2-1 공통 실행 계약](docs/proposals/phase-2-execution-engine-and-workflow.md#2-1에서-고정할-공통-계약)까지 구현했다. 설치본과 Master가 같은 SQLite v4와 조율 엔진을 사용한다. Git 문서와 구현 PR을 관측하고 로컬·원격 v2의 배정과 보고를 모의 실행기로 검증한다.
 
-환경별 AI 한도는 `max_workers`, 프로젝트별 Worker는 하나, 환경별 Verify는 하나다. 독립 G의 서로 다른 단계는 겹쳐 실행한다. 자동 유지보수 작업은 생성하지 않는다.
-
-한 환경에서 통합 실행하거나 계획 서버(`mode = planner`)와 구현·검증 서버(`mode = executor`)로 분리할 수 있다. [역할 설정과 인수](docs/OPERATIONS.md#역할-설정과-인수)를 참고한다. 개인 개발은 작업 문서와 Manager 등록 없이도 가능하다.
+**운영 전환은 4단계 완료 후에 진행한다.** 실제 Worker·Verify·Reviewer와 구현 PR 게시는 2-2에서 연결한다. [전환 환경 준비](docs/OPERATIONS.md#전환-환경-준비)를 먼저 확인한다.
 
 ## 설치
 
@@ -28,18 +26,17 @@ Copy-Item config/config.ini.example config/config.ini
 |---|---|---|---|
 | 현재 제품 | Product · 제품 정의 | 제품 목표, 주요 기능, 공통 정책과 불변 조건 | `docs/PRODUCT.md` |
 | 현재 제품 | Architecture · 아키텍처 | 시스템 구조, 기술 선택, 책임 경계와 공통 계약 | `docs/ARCHITECTURE.md` |
-| 현재 제품 | Domain · 도메인 | 기능 영역별 현재 동작, 정책과 기술 계약 | `docs/design/*.md` |
-| 변경 | Requirement · 기획 | 무엇을 왜 바꾸며 어떤 결과로 완료를 판단할지 | `docs/requirements/*.md` |
-| 변경 | Spec · 명세 | 변경 후의 상세 동작, 예외 처리와 구현 설계 | 별도 문서 자동 탐색 미지원 |
-| 변경 | Task · 작업 | 독립적으로 구현하고 검증할 범위와 방법 | `docs/plans/*.md` |
+| 현재 제품 | Domain · 도메인 | 기능 영역별 현재 동작, 정책과 기술 계약 | `docs/domains/*.md` |
+| 변경 | Requirement · 기획 | 무엇을 왜 바꾸며 어떤 결과로 완료를 판단할지 | `docs/changes/[R-ID] 제목/requirement.md` |
+| 변경 | Spec · 명세 | 변경 후의 상세 동작, 예외 처리와 구현 설계 | 같은 폴더의 선택적 `spec.md` |
+| 변경 | Task · 작업 | 독립적으로 구현하고 검증할 범위와 방법 | 같은 폴더의 `tasks/[T-ID] 제목.md` |
 
-작은 프로젝트는 Product와 Architecture만으로 시작할 수 있다. 예를 들어 결제를 독립적으로 관리할 때는 Domain 문서인 `docs/design/payment.md`에 현재 결제 정책과 연동 계약을 함께 둔다. 제목과 `## Summary`를 포함한다. [분리와 조회 기준](skills/product-design/references/quality.md#설계-문서)
+작은 프로젝트는 Product와 Architecture만으로 시작할 수 있다. 예를 들어 결제를 독립적으로 관리할 때는 Domain 문서인 `docs/domains/payment.md`에 현재 결제 정책과 연동 계약을 함께 둔다. 제목과 `## Summary`를 포함한다. [분리와 조회 기준](skills/product-design/references/quality.md#설계-문서)
 
-현재 Planner는 Requirement(R-ID)에서 Task(G-ID)를 도출한다. 아직 확정하지 않은 아이디어는 `docs/FUTURE_IDEAS.md`에 둔다.
+[product-design](skills/product-design/SKILL.md)과 Manager가 동일한 파서를 사용한다. 직접 의존은 R-ID 또는 T-ID로 적는다. 보관 경로는 `docs/changes/archive/`다. 아직 확정하지 않은 아이디어는 `docs/FUTURE_IDEAS.md`에 둔다.
 
 ## 명세 스킬 설치
 
-> 이 브랜치의 [1단계 스킬](skills/product-design/SKILL.md)은 `docs/domains/`와 `docs/changes/`를 사용한다. 위 표는 현재 Manager의 지원 경로다. 새 문서 형식의 자동 실행은 [2단계](docs/proposals/phase-2-execution-engine-and-workflow.md)에서 연결한다.
 
 `product-design`으로 직접 명세를 작성·검토할 때는 사용하는 Agent에 맞춰 사용자 계정에 한 번 설치한다. 저장소의 `skills/product-design/SKILL.md`는 `gh skill`이 기본으로 탐색하는 배포 원본이다. Loop Manager는 선택한 runtime에서 품질 기준을 직접 읽으므로 자동 실행 서버에는 전역 설치가 필요 없다.
 
@@ -53,6 +50,8 @@ gh skill install gamjaa/loop-manager product-design --agent claude-code --scope 
 프로젝트 루트에서 Codex에 `$product-design 주문 취소 조건을 요구사항으로 정리해줘`처럼 요청한다. 갱신은 `gh skill update product-design`으로 한다. [주기적 갱신과 기존 프로젝트 전환](docs/OPERATIONS.md#명세-스킬-갱신과-기존-프로젝트-전환)
 
 ## 프로젝트 준비
+
+> 여기부터는 전환 전 운영 절차다. v4에서 사용하지 않는다.
 
 아래 절차는 Loop Manager로 개발을 자동화할 프로젝트에 적용한다. Loop Manager 자체는 [개발 지침](AGENTS.md#자체-개발)에 따라 일반 Git 작업으로 직접 개발한다.
 

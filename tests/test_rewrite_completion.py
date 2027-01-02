@@ -6,42 +6,13 @@ from unittest.mock import Mock
 from loop_manager_internal.application.completion import archive,complete,sessions
 from loop_manager_internal.git.repository import GitError
 from loop_manager_internal.catalog.observer import catalog,synchronize
-from loop_manager_internal.runtime.revision_runtime import (Refresh,consume_handoff,execution_input,
+from loop_manager_internal.runtime.revision_runtime import (consume_handoff,execution_input,
                                                            revision_fingerprint,write_handoff)
 from loop_manager_internal.storage.state import Store
 from tests.support.rewrite_fixtures import requirement,plan
 
 
 class CompletionTests(unittest.TestCase):
-    def test_final_usage_precedes_cleanup_and_keeps_cli_result(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root=Path(directory)
-            store=Store(root/'loop-manager.db')
-            store.initialize()
-            store.register('owner/repo','/project','remote','main','codex')
-            snapshot=catalog('base',[requirement(),plan()])
-            synchronize(store,'owner/repo',snapshot)
-            request=store.request('owner/repo','G-001','manual_start')
-            store.finish_request('owner/repo','G-001',request,'수동 준비 완료',cli_final=True,manual_mode='MANUAL_WORKING')
-            store.cancel('owner/repo','G-001','new-base','명시 철회')
-            work=root/'work'
-            work.mkdir()
-            with store.transaction() as db:
-                db.execute('UPDATE exec_plan_runs SET worktree=?',(str(work),))
-                db.execute('INSERT INTO agent_calls(invocation_id,repo,scope,role,provider,model,instruction_hash,created_at) '
-                           'VALUES(?,?,?,?,?,?,?,?)',('call','owner/repo','G-001','worker','codex','model','hash',0))
-                db.execute("INSERT INTO managed_prs(repo,pr_number,kind,primary_requirement_id,plan_ids,branch,url,state,draft) "
-                           "VALUES(?,1,'implementation',?,'[\"G-001\"]','loop-manager/G-001','url','CLOSED',1)",('owner/repo','R-001'))
-            repository=Mock(repo='owner/repo',state_dir=root)
-            github=Mock()
-            events=[]
-            github.update_usage.side_effect=lambda *args:events.append('usage')
-            repository.cleanup.side_effect=lambda *args,**kwargs:events.append('cleanup') or True
-            self.assertEqual(complete(store,repository,github,snapshot),[])
-            self.assertEqual(events,['usage','cleanup'])
-            self.assertFalse(store.rows('SELECT * FROM agent_calls'))
-            self.assertEqual(store.plan('owner/repo','G-001')['request_result'],'수동 준비 완료')
-
     def test_archive_reobserves_lost_push_and_rejects_extra_committed_user_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
@@ -79,33 +50,6 @@ class CompletionTests(unittest.TestCase):
             self.assertEqual(repository.commit.call_count,1)
             self.assertFalse(store.rows('SELECT * FROM external_jobs'))
 
-    def test_cleanup_failure_preserves_user_work_and_other_terminal_plan_can_clean(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root=Path(directory)
-            store=Store(root/'loop-manager.db')
-            store.initialize()
-            store.register('owner/repo','/project','remote','main','codex')
-            snapshot=catalog('base',[requirement(),plan(),plan('G-002')])
-            synchronize(store,'owner/repo',snapshot)
-            for identity in ('G-001','G-002'):
-                work=root/identity
-                work.mkdir()
-                (work/'user.txt').write_text('사용자 작업',encoding='utf-8')
-                store.cancel('owner/repo',identity,'revision','철회 확인')
-                with store.transaction() as db:
-                    db.execute('UPDATE exec_plan_runs SET worktree=? WHERE plan_id=?',(str(work),identity))
-            repository=Mock(repo='owner/repo',state_dir=root)
-            repository.cleanup.side_effect=[False,True]
-            with store.transaction() as db:
-                db.execute("INSERT INTO agent_calls(invocation_id,repo,scope,role,provider,model,instruction_hash,created_at) "
-                           "VALUES('example','owner/repo','G-001','worker','codex','model','hash',1)")
-            github=Mock()
-            complete(store,repository,github,snapshot)
-            self.assertFalse(store.rows('SELECT * FROM agent_calls'))
-            self.assertEqual(store.plan('owner/repo','G-001')['worktree'],str(root/'G-001'))
-            self.assertIsNone(store.plan('owner/repo','G-002')['worktree'])
-            self.assertEqual((root/'G-001/user.txt').read_text(encoding='utf-8'),'사용자 작업')
-
     def test_session_cleanup_keeps_auth_and_sessions_shared_with_other_g(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
@@ -130,7 +74,7 @@ class CompletionTests(unittest.TestCase):
             self.assertFalse(private.exists())
             self.assertTrue(shared.exists())
             self.assertTrue(auth.exists())
-            self.assertEqual(len(store.rows('SELECT * FROM agent_calls')),1)
+            self.assertEqual(len(store.rows('SELECT * FROM agent_calls')),3)
             self.assertFalse(store.rows("SELECT 1 FROM external_jobs WHERE kind='recheck'"))
 
 
@@ -141,10 +85,9 @@ class RuntimeRevisionTests(unittest.TestCase):
             '100644 blob code\tloop_manager.py\0'+'100644 blob design1\tdocs/PRODUCT.md\0',
             '100644 blob code\tloop_manager.py\0'+'100644 blob design2\tdocs/PRODUCT.md\0',
             '100644 blob changed\tloop_manager.py\0']
-        refresh=Refresh(repository,'first')
-        repository.refresh.side_effect=['second','third']
-        self.assertIsNone(refresh.boundary())
-        self.assertEqual(refresh.boundary(),'third')
+        first=revision_fingerprint(repository,'first')
+        self.assertEqual(first,revision_fingerprint(repository,'second'))
+        self.assertNotEqual(first,revision_fingerprint(repository,'third'))
         self.assertFalse(execution_input('docs/requirements/[R-001] 목표.md'))
         self.assertTrue(execution_input('docs/AGENTS.worker.md'))
         self.assertTrue(execution_input('skills/product-design/references/quality.md'))

@@ -75,28 +75,3 @@ def _write_process_lock_identity(handle, identity: str) -> None:
     handle.truncate()
     handle.flush()
     os.fsync(handle.fileno())
-
-
-def _held_process_lock_identity(state_dir: Path, *, name: str = "loop-manager.lock") -> str:
-    """Read the parent lease only after proving another process still holds it."""
-    with (state_dir / name).open("r+b", buffering=0) as handle:
-        handle.seek(1 if os.name == "nt" else 0)
-        identity = handle.read(128).decode("ascii", errors="replace")
-        handle.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as error:
-            if is_lock_contention(error):
-                return identity
-            raise
-        else:
-            if os.name == "nt":
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-    raise RuntimeError("runtime 부모 process lock이 유지되지 않습니다.")

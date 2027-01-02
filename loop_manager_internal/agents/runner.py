@@ -81,8 +81,8 @@ class CallGuard:
         if self.generation is None:
             return True
         status='WORKING' if self.role=='worker' else 'REVIEWING'
-        return db.execute('SELECT 1 FROM exec_plan_runs JOIN exec_plans USING(repo,plan_id) '
-                          'WHERE repo=? AND plan_id=? AND generation=? AND status=? '
+        return db.execute('SELECT 1 FROM task_runs JOIN tasks USING(repo,task_id) '
+                          'WHERE repo=? AND task_id=? AND generation=? AND status=? '
                           'AND (? IS NULL OR input_fingerprint=?)',
                           (self.repo,self.scope,self.generation,status,self.fingerprint,self.fingerprint)).fetchone() is not None
 
@@ -199,9 +199,10 @@ class Agent:
                 return AgentFailure('STALE','호출 입력이 변경됐습니다.')
             if self.store.provider_waiting(target.quota_key,db):
                 return AgentFailure('USAGE_LIMIT',f'{provider} 사용 한도 대기 중')
-            db.execute('INSERT INTO agent_calls(invocation_id,repo,scope,role,provider,model,instruction_hash,generation,created_at) '
-                       'VALUES(?,?,?,?,?,?,?,?,?)',
-                       (invocation,project['repo'],scope,role,provider,model,instruction_hash,generation,time.time()))
+            db.execute('INSERT INTO agent_calls(invocation_id,repo,scope,role,provider,model,instruction_hash,generation,created_at,node) '
+                       'VALUES(?,?,?,?,?,?,?,?,?,?)',
+                       (invocation,project['repo'],scope,role,provider,model,instruction_hash,generation,time.time(),
+                        getattr(settings,'node_name','local')))
 
         def started(pid,identity):
             with self.store.transaction() as db:

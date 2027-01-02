@@ -8,7 +8,8 @@ from unittest.mock import Mock, patch
 from loop_manager_internal.git.repository import (GitHub, GitError, MergeConflict, Repository, RemoteDeleted,
                                                   command, github_repository, managed_body)
 from loop_manager_internal.runtime.revision_runtime import prepare as prepare_runtime,prune
-from loop_manager_internal.catalog.observer import synchronize
+from loop_manager_internal.catalog.workflow import observe
+from tests.support import document_workflow as example
 from tests.support.rewrite_fixtures import requirement,plan
 from loop_manager_internal.storage.state import Store
 
@@ -223,11 +224,14 @@ class GitPreservationTests(unittest.TestCase):
                 command(['git','config',key,value],cwd=source)
             (source/'.gitignore').write_text('cache/\n__pycache__/\n',encoding='utf-8')
             (source/'base.txt').write_bytes(b'base\r\n')
-            (source/'loop_manager.py').write_text('REWRITE_RUNTIME_VERSION = 1\n',encoding='utf-8')
-            for document in (requirement(),plan()):
-                target=source/document.path
+            (source/'loop_manager.py').write_text('REWRITE_RUNTIME_VERSION = 2\n',encoding='utf-8')
+            for relative,text in example.snapshot('merged').items():
+                target=source/relative
                 target.parent.mkdir(parents=True,exist_ok=True)
-                target.write_text(document.text,encoding='utf-8')
+                target.write_text(text,encoding='utf-8')
+            parser=Path('skills/product-design/scripts/requirement_documents.py')
+            (source/parser).parent.mkdir(parents=True)
+            (source/parser).write_bytes((Path(__file__).resolve().parents[1]/parser).read_bytes())
             command(['git','add','.'],cwd=source)
             command(['git','commit','-m','initial'],cwd=source)
             command(['git','clone','--bare',str(source),str(remote)])
@@ -242,7 +246,7 @@ class GitPreservationTests(unittest.TestCase):
             repository.refresh()
             runtime=prepare_runtime(repository,state,original.strip())
             self.assertEqual(repository.head(runtime),original.strip())
-            self.assertEqual((runtime/'loop_manager.py').read_text(encoding='utf-8'),'REWRITE_RUNTIME_VERSION = 1\n')
+            self.assertEqual((runtime/'loop_manager.py').read_text(encoding='utf-8'),'REWRITE_RUNTIME_VERSION = 2\n')
             branch = 'loop-manager/G-001'
             work = repository.prepare(branch)
             (work/'cache').mkdir()
@@ -304,24 +308,25 @@ class GitPreservationTests(unittest.TestCase):
             self.assertEqual(command(['git','rev-parse','HEAD'],cwd=source).stdout,original)
             self.assertEqual((work/'cache'/'ignored.txt').read_bytes(),b'cache\r\n')
             command(['git','checkout','main'],cwd=peer)
-            old=peer/requirement().path
-            renamed=old.with_name('[R-001] 새 이름.md')
+            github=Mock()
+            github.pulls.return_value=[]
+            observed=observe(store,repository,github)
+            self.assertEqual(observed['graph']['T-004'],['T-002'])
+            old=peer/example.EXPORT
+            renamed=old.with_name('[R-001] 새 이름')
             old.rename(renamed)
+            file=renamed/'requirement.md'
+            file.write_text(file.read_text(encoding='utf8').replace('내보내기','새 이름'),encoding='utf8')
             command(['git','add','--all'],cwd=peer)
             command(['git','commit','-m','Requirement 경로 변경'],cwd=peer)
             command(['git','push','origin','main'],cwd=peer)
-            observed=repository.snapshot(repository.refresh())
-            synchronize(store,'owner/repo',observed)
-            current=store.plan('owner/repo','G-001')
-            self.assertEqual(current['primary_requirement_id'],'R-001')
-            self.assertIn('R-001',current['source_requirements'])
-            renamed.unlink()
-            command(['git','add','--all'],cwd=peer)
+            observe(store,repository,github)
+            self.assertEqual(store.task('owner/repo','T-001')['requirement_id'],'R-001')
+            command(['git','rm','-r','--',':(literal)'+renamed.relative_to(peer).as_posix()],cwd=peer)
             command(['git','commit','-m','Requirement 실제 철회'],cwd=peer)
             command(['git','push','origin','main'],cwd=peer)
-            observed=repository.snapshot(repository.refresh())
-            synchronize(store,'owner/repo',observed)
-            self.assertEqual(store.plan('owner/repo','G-001')['status'],'CANCELLED')
+            observe(store,repository,github)
+            self.assertEqual(store.task('owner/repo','T-001')['status'],'CANCELLED')
 
             # Squash Merge 후 원격 작업 브랜치가 사라진 경우에도 새 로컬 변경은 보존한다.
             clean=repository.prepare('loop-manager/G-002')

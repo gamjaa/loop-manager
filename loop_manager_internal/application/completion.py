@@ -8,7 +8,7 @@ from loop_manager_internal.agents.executors import PROFILES
 from loop_manager_internal.catalog.observer import related_plans
 from loop_manager_internal.git.repository import GitError
 from loop_manager_internal.execution.processes import still_running
-from loop_manager_internal.planning.proposals import usage_body
+from loop_manager_internal.git.implementation import usage_body
 from loop_manager_internal.runtime.process_lock import process_lock
 
 
@@ -126,7 +126,6 @@ def sessions(store,state_dir,repo,scope):
             if directory.is_dir() and not directory.is_symlink() and directory.resolve().parent==Path(state_dir).resolve():
                 shutil.rmtree(directory)
     with store.transaction() as db:
-        db.execute('DELETE FROM agent_calls WHERE repo=? AND scope=?',(repo,scope))
         db.execute("DELETE FROM external_jobs WHERE repo=? AND kind IN ('context','recheck') AND target=?",(repo,scope))
 
 

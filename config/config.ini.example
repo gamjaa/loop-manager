@@ -1,9 +1,7 @@
 ; 실제 config는 커밋하지 않는다. 선택 Provider의 모델과 역할을 명시한다.
 [loop]
-; all (기본값), planner, executor
-mode = all
-; 상시 실행은 Node별 AI 슬롯 및 공용 계정 기본 한도. Verify는 Node당 하나다.
-max_workers = 3
+; Node별 AI 슬롯. Verify는 별도로 Node당 하나다.
+max_ai_calls = 3
 verify_timeout_seconds = 600
 
 [telegram]
@@ -21,7 +19,6 @@ strong = gpt-6.1-sol
 frontier = gpt-6-astra
 
 [codex.roles]
-planner = strong,high
 reviewer = strong,high
 
 [codex.worker]
@@ -43,7 +40,6 @@ strong = claude-opus-5-5
 frontier = claude-fable-5-2
 
 [claude.roles]
-planner = strong,medium
 reviewer = strong,high
 
 [claude.worker]

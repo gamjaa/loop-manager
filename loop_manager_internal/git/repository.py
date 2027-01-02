@@ -110,6 +110,21 @@ class Repository:
             self.git('fetch','--prune','--no-tags','origin','+refs/heads/*:refs/remotes/origin/*')
             return self.git('rev-parse','--verify',f'refs/remotes/origin/{self.base}^{{commit}}')
 
+    def read_documents(self, entries):
+        documents=[]
+        if entries:
+            request=''.join(oid+'\n' for _,oid in entries).encode('ascii')
+            stream=io.BytesIO(command(['git','cat-file','--batch'],cwd=self.mirror,data=request).stdout)
+            for path,oid in entries:
+                header=stream.readline().split()
+                if len(header)!=3 or header[:2]!=[oid.encode('ascii'),b'blob'] or not header[2].isdigit():
+                    raise GitError(f'문서 blob 조회 실패: {path}')
+                content=stream.read(int(header[2]))
+                if stream.read(1)!=b'\n':
+                    raise GitError(f'불완전한 문서 blob: {path}')
+                documents.append(Document(path,oid,content.decode('utf-8').replace('\r\n','\n').replace('\r','\n')))
+        return documents
+
     def snapshot(self, revision):
         # synchronize가 추가하는 로컬 오류는 다음 관측에 전파하지 않는다.
         cached=self._catalog
@@ -132,18 +147,7 @@ class Repository:
                     raise GitError(f'Domain 문서를 확인할 수 없습니다: {path}')
             if regular_blob and path.endswith('.md'):
                 entries.append((path,oid))
-        documents=[]
-        if entries:
-            request=''.join(oid+'\n' for _,oid in entries).encode('ascii')
-            stream=io.BytesIO(command(['git','cat-file','--batch'],cwd=self.mirror,data=request).stdout)
-            for path,oid in entries:
-                header=stream.readline().split()
-                if len(header)!=3 or header[:2]!=[oid.encode('ascii'),b'blob'] or not header[2].isdigit():
-                    raise GitError(f'문서 blob 조회 실패: {path}')
-                content=stream.read(int(header[2]))
-                if stream.read(1)!=b'\n':
-                    raise GitError(f'불완전한 문서 blob: {path}')
-                documents.append(Document(path,oid,content.decode('utf-8').replace('\r\n','\n').replace('\r','\n')))
+        documents=self.read_documents(entries)
         result=catalog(revision,documents)
         archived={value['document'].path.replace('/archive/','/'):value for value in result.archived_requirements.values()}
         paths={source for item in (*result.plans.values(),*result.archived_plans.values()) for source in item['sources']
@@ -326,8 +330,8 @@ class Repository:
         if self.remote_head(branch) != candidate:
             raise GitError('원격 게시 결과가 아직 일치하지 않습니다.')
         with self.store.transaction() as db:
-            if re.fullmatch(r'loop-manager/G-[0-9]{3,}',branch):
-                db.execute('UPDATE exec_plan_runs SET published=1 WHERE repo=? AND plan_id=?',(self.repo,branch.rsplit('/',1)[-1]))
+            if re.fullmatch(r'loop-manager/T-[0-9]{3,}',branch):
+                db.execute('UPDATE task_runs SET published=1 WHERE repo=? AND task_id=?',(self.repo,branch.rsplit('/',1)[-1]))
             db.execute("DELETE FROM external_jobs WHERE repo=? AND kind='push' AND target=?",(self.repo,branch))
         return candidate
 
@@ -453,6 +457,8 @@ class GitHub:
         result,page = [],1
         while True:
             batch = self.api(f'repos/{self.repo}/pulls?state=all&per_page=100&page={page}')
+            if not isinstance(batch,list) or any(not isinstance(pull,dict) for pull in batch):
+                raise GitError('PR 목록 응답을 확인할 수 없습니다.')
             result.extend(batch)
             if len(batch)<100:
                 return result

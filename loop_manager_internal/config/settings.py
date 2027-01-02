@@ -3,11 +3,17 @@ import configparser
 from pathlib import Path
 
 
-def execution_mode(values):
-    mode = values.get('loop','mode',fallback='all').strip()
-    if mode not in ('all','planner','executor'):
-        raise ValueError('mode는 all, planner, executor 중 하나여야 합니다.')
-    return mode
+def validate(values,path):
+    for section in values.sections():
+        key = section.lower()
+        if key == 'accounts' or key.startswith('node:') or '/' in key:
+            raise ValueError(f'{path} [{section}] 폐기된 설정입니다. 해당 절을 제거하고 프로젝트와 Node는 DB에 등록하세요.')
+        for option in values[section]:
+            if (key == 'loop' and option in ('mode','max_workers') or
+                    key.endswith('.roles') and option == 'planner' or
+                    key == 'node' and option == 'roles' and 'planner' in values[section][option].lower()):
+                action = 'max_ai_calls로 변경하세요.' if option == 'max_workers' else 'planner 역할 또는 폐기된 키를 제거하세요.'
+                raise ValueError(f'{path} [{section}] {option} 폐기된 설정입니다. {action}')
 
 
 class Settings:
@@ -16,12 +22,13 @@ class Settings:
         self.values = configparser.ConfigParser(interpolation=None)
         if not self.values.read(self.path,encoding='utf-8'):
             raise ValueError(f'설정 파일을 읽을 수 없습니다: {self.path}')
-        self.mode = execution_mode(self.values)
-        self.max_ai = self.values.getint('loop','max_workers')
-        self.verify_timeout = 600 if self.mode=='planner' else self.values.getint('loop','verify_timeout_seconds')
+        validate(self.values,self.path)
+        self.node_name = self.values.get('node','name',fallback='local')
+        self.max_ai = self.values.getint('loop','max_ai_calls')
+        self.verify_timeout = self.values.getint('loop','verify_timeout_seconds')
         self.agent_timeout = 3600
-        if self.max_ai<1 or self.verify_timeout<1:
-            raise ValueError('AI 한도와 Verify timeout은 양수여야 합니다.')
+        if not 1<=self.max_ai<=128 or self.verify_timeout<1:
+            raise ValueError('AI 한도는 1~128, Verify timeout은 양수여야 합니다.')
         self.telegram_token = self.values.get('telegram','token',fallback='').strip()
         self.telegram_chat = self.values.get('telegram','chat_id',fallback='').strip()
         if bool(self.telegram_token)!=bool(self.telegram_chat):

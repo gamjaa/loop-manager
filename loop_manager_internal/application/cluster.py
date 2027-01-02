@@ -4,7 +4,6 @@ import hashlib
 import hmac
 import json
 import os
-import platform
 import sqlite3
 import subprocess
 import sys
@@ -25,14 +24,14 @@ from loop_manager_internal.runtime import revision_runtime
 from loop_manager_internal.runtime.process_lock import process_lock
 from loop_manager_internal.storage.state import StateError,Store,packed
 
-PROTOCOL=1
+PROTOCOL=2
 MAX_BODY=16*1024*1024
 
 
 def version(root):
     h=hashlib.sha256()
     files=list((root/'loop_manager_internal').rglob('*.py'))+list((root/'docs').glob('AGENTS.*.md'))
-    files.extend([root/'loop_manager.py',root/'docs/PLANS.md',root/'skills/product-design/references/quality.md'])
+    files.extend([root/'loop_manager.py',*revision_runtime.parser_files(root),root/'skills/product-design/references/quality.md'])
     for path in sorted(files,key=lambda item:item.relative_to(root).as_posix()):
         h.update(path.relative_to(root).as_posix().encode())
         h.update(path.read_text(encoding='utf8').encode())
@@ -117,6 +116,8 @@ class Service:
         if route=='admin':
             if not token.isascii() or not hmac.compare_digest(token,self.token):
                 raise PermissionError()
+            if type(data.get('protocol')) is not int or data['protocol']!=PROTOCOL:
+                raise StateError('protocol v2 required')
             args=argparse.Namespace(**data)
             if args.command in ('list','logs','status','usage','pause','resume') or (args.command=='nodes' and args.action=='list'):
                 return m.admin(args)
@@ -131,7 +132,9 @@ class Service:
         name=data['name']
         if not m.store.rows('SELECT 1 FROM nodes WHERE name=? AND secret=?',(name,digest(token))):
             raise PermissionError()
-        if data['protocol']!=PROTOCOL or data['runtime']!=self.runtime:
+        if type(data['protocol']) is not int or data['protocol']!=PROTOCOL:
+            raise StateError('protocol v2 required')
+        if data['runtime']!=self.runtime:
             with m.store.transaction() as db:
                 db.execute("UPDATE nodes SET error='runtime/protocol mismatch',seen=0 WHERE name=?",(name,))
             if route=='heartbeat' and data.get('auto_update') is True and data['runtime']!=self.runtime:
@@ -140,20 +143,17 @@ class Service:
         if route=='heartbeat':
             cap=data['capabilities']
             if (type(cap['slots'])!=int or not 1<=cap['slots']<=128 or not isinstance(cap['os'],str)
+                    or not set(cap['roles']) <= {'worker','verify','reviewer','archive'}
+                    or not set(cap['providers']) <= {'codex','agy','claude'}
                     or any(not isinstance(cap[k],list) or not all(isinstance(x,str) for x in cap[k])
                            for k in ('roles','tools','providers'))):
                 raise ValueError('잘못된 실행 환경')
             with m.store.transaction() as db:
                 db.execute("UPDATE nodes SET seen=?,capabilities=?,error=CASE WHEN error='runtime/protocol mismatch' THEN NULL ELSE error END WHERE name=?",
                            (time.time(),packed(cap),name))
-                return [list(r) for r in db.execute('SELECT a.repo,a.scope,a.generation,a.request FROM assignments a JOIN projects p USING(repo) '
-                    'LEFT JOIN exec_plan_runs e ON e.repo=a.repo AND e.plan_id=a.scope WHERE a.node=? AND a.role IS NOT NULL '
-                    'AND a.result IS NULL AND p.enabled=1 AND (a.role IN (\'planner\',\'archive\') OR e.generation=a.generation)',(name,))]
+            return m.active(name)
         if route=='report':
             key=data['key']
-            if (not isinstance(key,list) or len(key)!=4 or type(key[2])!=int
-                    or not all(isinstance(key[i],str) and key[i] for i in (0,1,3))):
-                raise ValueError('실행 식별 오류')
             value=m.report(name,key,data['result'])
             self.wake.set()
             return value
@@ -220,11 +220,7 @@ def remote(url,token):
 
 
 def listen(name,request,state,root,settings,runtime,stop,*,child=False):
-    section='node:'+name
-    def values(key,default):
-        return settings.values.get(section,key,fallback=default).replace(',',' ').split()
-    cap=dict(os=platform.system().lower(),tools=values('tools',''),providers=values('providers','codex claude'),
-             roles=values('roles','planner worker reviewer verify archive'),slots=settings.max_ai)
+    cap=node.capabilities(settings)
     def send(route,**data):
         return request(route,dict(name=name,protocol=PROTOCOL,runtime=runtime,**data))
     pending=state/'reports'
@@ -233,10 +229,7 @@ def listen(name,request,state,root,settings,runtime,stop,*,child=False):
     request_id=os.urandom(16).hex()
     expires={}
     def run(task,key):
-        try:
-            result=node.execute(task,state,root,settings,lambda:time.monotonic()<expires.get(key,0))
-        except Exception as exc:
-            result=dict(error=redact_secrets(str(exc)),uncertain=True)
+        result=node.invoke(node.execute,task,state,root,settings,lambda:time.monotonic()<expires.get(key,0))
         result['runtime']=runtime
         path=pending/(digest(packed(key))+'.json')
         temp=path.with_suffix('.tmp')
@@ -258,8 +251,6 @@ def listen(name,request,state,root,settings,runtime,stop,*,child=False):
                     if active:
                         stop.wait(3)
                         continue
-                    if child:
-                        return revision_runtime.HANDOFF_EXIT
                     try:
                         return prepare_update(root,state,keys)
                     except (OSError,RuntimeError,ValueError) as exc:
@@ -294,8 +285,6 @@ def copy_database(store,path,restore):
     source,target=(Store(path),store) if restore else (store,Store(path))
     with process_lock(store.path.parent,name='loop-manager.lock' if restore else 'backup.lock'):
         with source.connect() as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='assignments'").fetchone():
-                raise StateError('Master DB가 아닙니다.')
             target.path.parent.mkdir(parents=True,exist_ok=True)
             from tempfile import TemporaryDirectory
             if target.path.exists():
@@ -310,13 +299,11 @@ def copy_database(store,path,restore):
                         raise StateError('백업 무결성 오류')
                     if restore:
                         with dest:
-                            dest.execute("DELETE FROM nodes")
-                            dest.execute("DELETE FROM external_jobs WHERE kind='late_usage'")
-                            dest.execute("UPDATE assignments SET generation=generation+1,node=NULL,role=NULL,result=NULL,request=NULL")
-                            dest.execute("UPDATE exec_plan_runs SET generation=generation+1,input_fingerprint=NULL")
-                            dest.execute("UPDATE exec_plans SET status='VERIFYING' WHERE status='REVIEWING'")
-                            dest.execute("DELETE FROM validation_receipts WHERE EXISTS (SELECT 1 FROM exec_plans p WHERE "
-                                         "p.repo=validation_receipts.repo AND p.plan_id=validation_receipts.plan_id AND p.status='VERIFYING')")
+                            dest.execute("UPDATE nodes SET secret=NULL,seen=0")
+                            dest.execute("UPDATE assignments SET authority=hex(randomblob(32)),result='revoked'")
+                            dest.execute("UPDATE task_runs SET generation=generation+1,input_fingerprint=NULL")
+                            dest.execute("UPDATE tasks SET status='VERIFYING' WHERE status='REVIEWING'")
+                            dest.execute("DELETE FROM validation_receipts")
                             dest.execute("INSERT OR REPLACE INTO pause_scopes(repo,paused,sequence) VALUES('*',1,1)")
                 # Publish only a fully checked, closed copy, without replacing a concurrent writer.
                 if os.name=='nt':
@@ -330,7 +317,7 @@ def dispatch(args,store,state,root,configuration):
     admin=os.environ.pop('LOOP_MASTER_TOKEN','')
     token=os.environ.pop('LOOP_NODE_TOKEN','')
     if args.command not in ('master','node'):
-        direct_commands.output(remote(url,admin)('admin',vars(args)))
+        direct_commands.output(remote(url,admin)('admin',dict(vars(args),protocol=PROTOCOL)))
         return 0
     settings=Settings(configuration)
     runtime=version(root)
@@ -343,16 +330,19 @@ def dispatch(args,store,state,root,configuration):
             if target is None:
                 return 0
             if args.runtime_child:
-                return target
+                receipt=directory/f'handoff-{args.runtime_token}.json'
+                revision_runtime.write_handoff(receipt,args.runtime_token,root.name,target.name)
+                return 0
             # Keep one supervisor even across multiple Master upgrades or rollbacks.
             print(f'Node runtime 전환: {target.name}',file=sys.stderr)
+            nonce=os.urandom(16).hex()
+            receipt=directory/f'handoff-{nonce}.json'
             argv=[sys.executable,'-B','-u',str(target/'loop_manager.py'),'--state-dir',str(state),
-                  '--config',str(configuration),'--runtime-child','node',args.name]
+                  '--config',str(configuration),'--runtime-child','--runtime-token',nonce,'node',args.name]
             result=subprocess.run(argv,env=dict(os.environ,LOOP_NODE_TOKEN=token),check=False)
-            if result.returncode!=revision_runtime.HANDOFF_EXIT:
+            if result.returncode or not receipt.is_file():
                 return result.returncode
-    if settings.mode!='all':
-        raise ValueError('Master는 mode=all을 사용하세요.')
+            revision_runtime.consume_handoff(receipt,nonce,target.name)
     if len(admin)<32 or not admin.isascii():
         raise ValueError('LOOP_MASTER_TOKEN에 32자 이상의 난수를 설정하세요.')
     directory=state/'master-runtime'
@@ -371,7 +361,7 @@ def dispatch(args,store,state,root,configuration):
         if args.runtime_child:
             receipt=directory/f'handoff-{args.runtime_token}.json'
             revision_runtime.write_handoff(receipt,args.runtime_token,revision,target.name)
-            return revision_runtime.HANDOFF_EXIT
+            return 0
     while True:
         token=os.urandom(16).hex()
         receipt=directory/f'handoff-{token}.json'
@@ -382,7 +372,7 @@ def dispatch(args,store,state,root,configuration):
         if args.no_local:
             argv.append('--no-local')
         result=subprocess.run(argv,env=dict(os.environ,LOOP_MASTER_TOKEN=admin),check=False)
-        if result.returncode!=revision_runtime.HANDOFF_EXIT:
+        if result.returncode or not receipt.is_file():
             return result.returncode
         revision=revision_runtime.consume_handoff(receipt,token,target.name)
         target=checkout(root,directory,revision)

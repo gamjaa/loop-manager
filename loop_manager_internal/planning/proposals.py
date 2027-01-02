@@ -10,6 +10,7 @@ from loop_manager_internal.agents.context import documents
 from loop_manager_internal.git.repository import GitError,MergeConflict
 from loop_manager_internal.storage.state import packed,TERMINAL
 from loop_manager_internal.planning import feedback
+from loop_manager_internal.git.implementation import usage_body
 
 
 METADATA = re.compile(r'<!-- loop-manager:metadata (\{[^\n]+\}) -->')
@@ -24,8 +25,7 @@ def metadata(kind,primary,plan_ids,source_oid=None,*,validated_head=None,source_
 
 def classification(pull):
     branch=pull['head']['ref']
-    implementation=re.fullmatch(r'loop-manager/(G-[0-9]{3,})',branch)
-    if not implementation and not branch.startswith('loop-manager/plans/'):
+    if not branch.startswith('loop-manager/plans/'):
         return None
     match = METADATA.search(pull.get('body') or '')
     if match:
@@ -33,21 +33,14 @@ def classification(pull):
             value = json.loads(match.group(1))
         except ValueError:
             value={}
-        if (isinstance(value,dict) and value.get('kind') in ('planning','implementation')
+        if (isinstance(value,dict) and value.get('kind')=='planning'
                 and isinstance(value.get('plan_ids'),list)
                 and all(isinstance(item,str) and re.fullmatch(r'G-[0-9]{3,}',item) for item in value['plan_ids'])
                 and (value.get('primary_requirement_id') is None or isinstance(value['primary_requirement_id'],str)
                      and re.fullmatch(r'R-[0-9]{3,}',value['primary_requirement_id']))
                 and (value['kind']!='planning' or value.get('primary_requirement_id'))):
-            if implementation:
-                if value['kind']!='implementation' or value['plan_ids']!=[implementation[1]]:
-                    return None
-            elif value['kind']!='planning':
-                return None
             return value
         return None
-    if implementation:
-        return {'kind':'implementation','primary_requirement_id':None,'plan_ids':[branch.rsplit('/',1)[-1]]}
     return None
 
 
@@ -57,17 +50,11 @@ def record_pull(store,repo,pull,info,*,input_revision=None,apply_plans=True):
         raise ValueError('계획 PR의 source_oid는 문자열이어야 합니다.')
     state = 'MERGED' if pull.get('merged_at') else 'CLOSED' if pull['state']=='closed' else 'OPEN'
     head,base = pull['head']['sha'],pull['base']['sha']
-    if info['kind']=='implementation':
-        verified=classification(pull) or {}
-        valid=verified.get('validation')=={'head':head,'verify':'PASS','review':'PASS'}
-        input_revision=head if valid and apply_plans else ''
     mergeability = {True:'CLEAN',False:'CONFLICT',None:'UNKNOWN'}[pull.get('mergeable')]
     with store.transaction() as db:
         previous = db.execute('SELECT * FROM managed_prs WHERE repo=? AND pr_number=?',(repo,pull['number'])).fetchone()
         if previous:
             info={**info,'kind':previous['kind'],'primary_requirement_id':previous['primary_requirement_id']}
-            if previous['kind']=='implementation':
-                info['plan_ids']=json.loads(previous['plan_ids'])
         if (previous and previous['conflict_head_sha']==head and previous['conflict_base_sha']==base
                 and 'mergeable' not in pull):
             mergeability = previous['mergeability']
@@ -83,29 +70,6 @@ def record_pull(store,repo,pull,info,*,input_revision=None,apply_plans=True):
                     pull['head']['ref'],pull['html_url'],head,base,state,int(pull['draft']),mergeability,
                     head if observed_conflict else previous['conflict_head_sha'] if previous else None,
                     base if observed_conflict else previous['conflict_base_sha'] if previous else None,input_revision))
-        if info['kind']=='implementation' and apply_plans:
-            for identity in info['plan_ids']:
-                db.execute('UPDATE exec_plans SET pr_url=?,status=CASE WHEN ? THEN ? ELSE status END '
-                           'WHERE repo=? AND plan_id=?',
-                           (pull['html_url'],state=='MERGED','MERGED',repo,identity))
-                if state=='MERGED' and (previous is None or previous['state']!='MERGED'):
-                    db.execute('UPDATE exec_plan_runs SET generation=generation+1,worker_result=NULL WHERE repo=? AND plan_id=?',
-                               (repo,identity))
-                    plan=db.execute('SELECT * FROM exec_plans WHERE repo=? AND plan_id=?',(repo,identity)).fetchone()
-                    if plan:
-                        for requirement in db.execute('SELECT * FROM requirement_states WHERE repo=?',(repo,)).fetchall():
-                            if related_plans(dict(requirement),[dict(plan)]):
-                                db.execute("UPDATE requirement_states SET judgment=NULL WHERE repo=? AND requirement_id=? AND judgment NOT IN ('SATISFIED','WITHDRAWN','USER_DECISION')",
-                                           (repo,requirement['requirement_id']))
-                    store.cancel_notifications(db,repo,identity)
-                elif state=='CLOSED':
-                    db.execute("UPDATE exec_plans SET status='PR_OPEN' WHERE repo=? AND plan_id=? AND status NOT IN ('MERGED','CANCELLED','BLOCKED')",
-                               (repo,identity))
-                    db.execute('UPDATE exec_plan_runs SET last_error=? WHERE repo=? AND plan_id=?',
-                               ('구현 PR이 Merge 없이 닫혔습니다. 같은 PR을 다시 열면 재관측합니다.',repo,identity))
-                if state=='CLOSED' and not db.execute('SELECT 1 FROM exec_plans WHERE repo=? AND plan_id=?',(repo,identity)).fetchone():
-                    db.execute('INSERT INTO exec_plan_tombstones VALUES(?,?,?,?) ON CONFLICT DO NOTHING',
-                               (repo,identity,base,'원격의 닫힌 미Merge 관리 PR 이력과 현재 확정 G 부재'))
         if info['kind']=='planning' and apply_plans:
             if not previous and state=='MERGED' and input_revision and info['plan_ids'] and all(
                     db.execute('SELECT 1 FROM exec_plans WHERE repo=? AND plan_id=?',(repo,key)).fetchone()
@@ -202,24 +166,6 @@ def file_signature(root,name):
     if path.is_symlink():
         return ('link',os.readlink(path))
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
-
-
-def usage_body(store,repo,scope):
-    rows = store.rows('SELECT role,provider,model,COUNT(*) AS calls,'
-                      'CASE WHEN COUNT(input_tokens)=COUNT(*) THEN SUM(input_tokens) END AS input_tokens,'
-                      'CASE WHEN COUNT(cache_read_tokens)=COUNT(*) THEN SUM(cache_read_tokens) END AS cache_read_tokens,'
-                      'CASE WHEN COUNT(cache_write_tokens)=COUNT(*) THEN SUM(cache_write_tokens) END AS cache_write_tokens,'
-                      'CASE WHEN COUNT(output_tokens)=COUNT(*) THEN SUM(output_tokens) END AS output_tokens '
-                      'FROM agent_calls WHERE repo=? AND scope=? GROUP BY role,provider,model',(repo,scope))
-    lines = ['| 역할 | Provider | 모델 | 호출 | 입력 | 캐시 읽기 | 캐시 쓰기 | 출력 |',
-             '|---|---|---|---:|---:|---:|---:|---:|']
-    for row in rows:
-        values = [str(row[key]) if row[key] is not None else '확인 불가' for key in
-                  ('role','provider','model','calls','input_tokens','cache_read_tokens','cache_write_tokens','output_tokens')]
-        lines.append('| '+' | '.join(values)+' |')
-    if not rows:
-        lines.append('| 확인 불가 | | | | | | | |')
-    return '<!-- loop-manager:usage -->\n'+'\n'.join(lines)+'\n\n입력·캐시 토큰은 Provider의 정의를 유지하며 중복 합산하지 않습니다.\n<!-- loop-manager:usage-end -->'
 
 
 def link_sources(store,repo,path,snapshot,source,reuses):
@@ -334,9 +280,6 @@ def proposal(store,repository,github,agent,snapshot,identity,reason,*,node_only=
     linked={row['plan_id'] for row in related_plans(requirement,store.rows('SELECT * FROM exec_plans WHERE repo=?',(repo,)))}
     receipts=[row for row in store.rows('SELECT plan_id,stage,evidence FROM validation_receipts WHERE repo=? AND success=1',(repo,))
               if row['plan_id'] in linked]
-    for merged in store.rows("SELECT * FROM managed_prs WHERE repo=? AND kind='implementation' AND state='MERGED' AND input_revision=head_sha",(repo,)):
-        for key in linked.intersection(json.loads(merged['plan_ids'])):
-            receipts.append(dict(plan_id=key,pr=merged['url'],head=merged['head_sha'],verify='PASS',review='PASS'))
     prompt = (f'주 Requirement: {identity}\n평가 사유: {reason}\n최신 base: {snapshot.revision}\n'
               f'다음 사용 가능 G-ID: G-{next_id:03d}\n'
               f'확정 구현·테스트는 git show {snapshot.revision}:<path>로 최신 base에서 확인하세요. '

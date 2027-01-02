@@ -11,8 +11,14 @@ from loop_manager_internal.git.repository import command,GitError,remove_checkou
 from loop_manager_internal.runtime.process_lock import process_lock
 
 
-HANDOFF_EXIT=75
-RUNTIME_MARKER='REWRITE_RUNTIME_VERSION = 1'
+RUNTIME_MARKER='REWRITE_RUNTIME_VERSION = 2'
+
+
+def parser_files(root):
+    directory = root/'skills/product-design/scripts'
+    if not (directory/'requirement_documents.py').is_file():
+        raise GitError(f'공용 파서가 없습니다: {directory}')
+    return directory.rglob('*.py')
 
 
 def execution_input(path):
@@ -20,8 +26,7 @@ def execution_input(path):
     return (path in ('loop_manager.py','requirements.txt','run.sh','run.ps1')
             or parsed.parts[0] in ('loop_manager_internal','scripts','skills')
             or path.startswith('docs/AGENTS.') and path.endswith('.md')
-            or path.startswith('docs/') and path.endswith('.template.md')
-            or path=='docs/PLANS.md')
+            or path.startswith('docs/') and path.endswith('.template.md'))
 
 
 def revision_fingerprint(repository,revision):
@@ -57,7 +62,7 @@ def prepare(repository,state_dir,revision):
     entry=path/'loop_manager.py'
     if RUNTIME_MARKER not in entry.read_text(encoding='utf-8'):
         raise GitError('선택 원격 runtime은 신규 DB 실행 계약을 지원하지 않습니다.')
-    for file in [entry,*(path/'loop_manager_internal').rglob('*.py')]:
+    for file in [entry,*(path/'loop_manager_internal').rglob('*.py'),*parser_files(path)]:
         compile(file.read_bytes(),str(file),'exec')
     return path
 
@@ -103,24 +108,6 @@ def prune(repository,state_dir,current):
                 remove_checkout(path)
         except (OSError,RuntimeError,ValueError) as error:
             print(f'이전 runtime 정리 보류 {revision}: {error}',file=sys.stderr)
-
-
-class Refresh:
-    def __init__(self,repository,running_revision):
-        self.repository=repository
-        self.running_revision=running_revision
-        self.fingerprint=revision_fingerprint(repository,running_revision)
-        self.last_observed=running_revision
-        self.target=None
-
-    def boundary(self):
-        revision=self.repository.refresh()
-        if revision==self.last_observed:
-            return self.target
-        self.last_observed=revision
-        if revision_fingerprint(self.repository,revision)!=self.fingerprint:
-            self.target=revision
-        return self.target
 
 
 def write_handoff(path,token,running,target):

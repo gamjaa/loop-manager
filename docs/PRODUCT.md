@@ -1,14 +1,12 @@
 # Loop Manager
 
-> **문서 상태 — 현재 제품 정책.** 재구현의 동작 기준이다. 신규 설치·기존 상태 전환과 실환경 확인 범위는 [운영 안내](OPERATIONS.md)를 따른다.
-
-> **상시 실행** — [멀티 노드 정책](design/multi-node.md)을 적용한다. 단독 실행은 Master의 로컬 Node를 사용한다. 수동 개발은 Master에 예약하고 사용자가 직접 Push한 뒤 제출한다. 아래의 외부 스케줄러·고정 역할·CLI 직접 Git 준비 규칙은 기존 일회 실행에만 적용한다.
-
 ## Summary
 
-Loop Manager는 사용자가 작성한 Requirement에서 AI Planner가 필요한 Task를 도출하고, 확정된 작업을 Worker·Verify·Reviewer로 구현·검토한 뒤 GitHub Pull Request를 생성하는 개발 자동화 도구다.
+전환 브랜치의 Manager는 원격 base에 반영된 Requirement와 선택적 Spec, Task를 관측한다. 선행 Task는 해당 base의 구현 PR 병합으로, 선행 Requirement는 충족 판정과 보관 근거 및 보관 문서 관측으로 충족된다. PR 개설이나 미병합 종료로는 다음 작업을 시작하지 않는다. 조회가 실패하면 기존 작업을 취소하지 않는다.
 
-사용자는 제품 목표·중요한 정책·최종 PR Merge를 통제한다. Loop Manager는 계획·구현·검증·충돌 복구·중단 재개와 완료 기록을 맡는다. **안전한 자동화, 예측 가능성, 간단한 운영**을 처리량이나 복잡한 최적화보다 우선한다.
+[2-1](proposals/phase-2-execution-engine-and-workflow.md#완료-체크리스트)에서는 모의 실행기로 배정과 결과 수용을 검증했다. 사용자 작업물과 구 DB를 유지하며 운영 전환은 보류한다.
+
+> 아래는 전환 전 제품 정책이다. Planner·G-ID와 구 설정은 전환 브랜치의 실행 계약에서 제외했다.
 
 ## Target Users and Scope
 
