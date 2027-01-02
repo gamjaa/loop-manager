@@ -1,4 +1,5 @@
 import argparse
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -129,6 +130,10 @@ class TaskTests(TestCase):
             if not request.session_id:
                 path.write_text(path.read_text(encoding='utf8')+'\n개수 표시\n',encoding='utf8')
             return Response(packed(dict(result='CANDIDATE',evidence='구현',tests='통과')),'session')
+        if 'Requirement 최종 검토' in request.prompt:
+            criteria=json.loads(request.prompt.split('AC 목록 ')[1].split('과 Spec')[0])
+            ac=[dict(id=i,result='SATISFIED',evidence='test_search') for i in criteria]
+            return Response(packed(dict(result='SATISFIED',ac=ac,evidence='전체 확인')),'final')
         folder=Path(request.prompt.split('검토 자료 ')[1].splitlines()[0])
         self.assertTrue((folder/'0.diff').is_file())
         if 'docs/PRODUCT.md' in (folder/'files.txt').read_text(encoding='utf8'):
@@ -149,6 +154,9 @@ class TaskTests(TestCase):
             self.drafts.append(draft)
             self.pulls[0]['draft']=draft
             return {}
+        if method=='PATCH' and 'state' in payload:
+            self.pulls[0].update(payload)
+            return self.pulls[0]
         head=self.git('ls-remote','origin','loop-manager/T-007').split()[0]
         if method=='POST':
             self.assertEqual(payload['title'],'[T-007] 기본 개수')
@@ -286,3 +294,212 @@ class TaskTests(TestCase):
         self.assertIn('변경 없는 교정',self.task()['block_reason'])
         self.assertEqual([r.role for r in self.calls],['worker','worker','reviewer','worker'])
         self.assertFalse(self.pulls)
+
+    def request_review(self,rid):
+        args=direct_commands.build_parser().parse_args(['requirement','review',self.repo,rid])
+        direct_commands.execute(args,self.store,self.state)
+
+    def test_merge_archive_retry_and_fresh_recovery(self):
+        self.prepare()
+        self.standalone()
+        self.git('fetch','origin','loop-manager/T-007')
+        self.git('merge','--ff-only','FETCH_HEAD')
+        self.git('push','origin','main')
+        head=self.git('rev-parse','HEAD')
+        self.pulls[0].update(merged_at='now',state='closed',merge_commit_sha=head)
+        with patch('loop_manager_internal.git.completion.publish',side_effect=GitError('Push 실패')), patch.object(node,'verify') as verify:
+            self.standalone('MERGED')
+            verify.assert_not_called()
+        review=self.store.rows('SELECT * FROM requirement_reviews')[0]
+        self.assertEqual((review['verdict'],review['stage'],review['verified_sha']),('SATISFIED','archive',head))
+        self.assertEqual(self.store.rows("SELECT status FROM requirements WHERE requirement_id='R-003'")[0]['status'],'ACTIVE')
+        with self.store.transaction() as db:
+            db.execute("UPDATE requirement_reviews SET retry_after=NULL")
+        self.standalone('MERGED')
+        self.assertEqual(len(self.calls),4)
+        self.assertEqual(len(self.store.rows("SELECT * FROM agent_calls WHERE role='final_review'")),1)
+        self.assertEqual(len(self.store.rows('SELECT * FROM agent_calls')),4)
+        fresh=Store(self.state/'fresh.db')
+        fresh.initialize()
+        fresh.register(self.repo,None,str(self.remote),'main','codex')
+        Master(fresh,self.state,self.root,self.settings,'runtime').cycle()
+        for store in (self.store,fresh):
+            row=store.rows("SELECT * FROM requirements WHERE requirement_id='R-003'")[0]
+            self.assertEqual(row['status'],'SATISFIED',store.rows('SELECT * FROM requirement_reviews'))
+            self.assertEqual(row['archive_tree'],review['bundle_tree'])
+            self.assertEqual(row['archive_commit'],self.git('ls-remote','origin','main').split()[0])
+
+    def test_shared_verify_and_stale_review(self):
+        self.prepare()
+        for rid in ('R-001','R-002','R-003'):
+            self.request_review(rid)
+        self.master.cycle()
+        job=self.master.pull('local','first')
+        self.assertEqual(job['target_id'],'T-007')
+        job=self.master.pull('local','verify')
+        self.assertEqual(job['stage'],'base_verify')
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO nodes(name,seen,capabilities) SELECT 'other',seen,capabilities FROM nodes")
+        self.assertIsNone(self.master.pull('other','join'))
+        result=node.execute(job,self.state,self.root,self.settings,lambda:True)
+        result.update(runtime='runtime')
+        for expected in ('accepted','duplicate'):
+            self.assertEqual(self.master.report('local',execution_key(job),result),expected)
+        self.assertEqual(len(self.store.rows("SELECT * FROM requirement_reviews WHERE stage='final_review'")),2)
+        old=self.master.pull('other','review')
+        self.assertEqual(old['stage'],'final_review')
+        (self.source/'code.py').touch()
+        self.git('add','.')
+        self.git('commit','-m','code')
+        self.git('push','origin','main')
+        self.master.cycle()
+        self.assertEqual(self.master.report('other',execution_key(old),result),'stale')
+        self.assertEqual(self.master.pull('other','changed')['stage'],'base_verify')
+
+    def test_closed_reopen_cancel_and_late_merge(self):
+        self.prepare()
+        self.standalone()
+        item=self.pulls[0]
+        item['state']='closed'
+        self.standalone('BLOCKED')
+        self.store.request(self.repo,self.target,'unblock')
+        with patch.object(GitHub,'pull',return_value=dict(item,body='소속 변경')):
+            self.master.cycle()
+        self.assertEqual(item['state'],'closed')
+        self.assertEqual(self.task()['request_kind'],'unblock')
+        self.assertIn('소속',self.store.rows('SELECT last_error FROM projects')[0]['last_error'])
+        self.standalone()
+        self.assertEqual(item['state'],'open')
+        head=item['head']['sha']
+        self.git('rm','--',':(literal)'+self.task()['source_path'])
+        self.git('commit','-m','cancel')
+        self.git('push','origin','main')
+        item['base']['sha']=self.git('rev-parse','HEAD')
+        self.standalone('CANCELLED')
+        self.assertEqual(item['state'],'closed')
+        self.assertEqual(self.git('ls-remote','origin','loop-manager/T-007').split()[0],head)
+        item['merged_at']='now'
+        self.master.cycle()
+        self.assertEqual(self.task()['status'],'MERGED')
+        self.assertTrue(self.store.rows("SELECT 1 FROM notification_outbox WHERE event_key LIKE 'merged:%'"))
+
+    def test_new_task_invalidates_pending_archive(self):
+        from tests.support.document_workflow import EXPORT,task
+        self.prepare()
+        self.request_review('R-001')
+        self.master.cycle()
+        self.master.pull('local','worker')
+        for _ in range(2):
+            self.assertEqual(self.master.local(node.execute),'accepted')
+        job=self.master.pull('local','archive')
+        self.assertEqual(job['stage'],'archive')
+        name,text=next(iter(task(EXPORT,9,'추가 검증',[],1,'추가','export').items()))
+        path=self.source/name
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(text,encoding='utf8')
+        self.git('add','.')
+        self.git('commit','-m','follow-up')
+        self.git('push','origin','main')
+        self.master.cycle()
+        self.assertEqual(self.master.report('local',execution_key(job),{}),'stale')
+        row=self.store.rows("SELECT * FROM requirement_reviews WHERE requirement_id='R-001'")[0]
+        self.assertIsNone(row['verdict'])
+        self.assertIsNone(row['ac_evidence'])
+        self.assertIsNone(row['stage'])
+
+    def test_manual_archive_requires_explicit_review_without_push(self):
+        from tests.support.document_workflow import EXPORT
+        self.prepare()
+        (self.source/'docs/changes/archive').mkdir()
+        self.git('--literal-pathspecs','mv',EXPORT.rstrip('/'),'docs/changes/archive/')
+        self.git('commit','-m','manual move')
+        self.git('push','origin','main')
+        base=self.git('rev-parse','HEAD')
+        self.master.cycle()
+        self.assertFalse(self.store.rows('SELECT * FROM requirement_reviews'))
+        self.request_review('R-001')
+        self.master.cycle()
+        with self.store.transaction() as db:
+            db.execute("UPDATE tasks SET status='BLOCKED'")
+        self.assertEqual(self.master.local(node.execute),'accepted')
+        self.assertEqual(self.master.local(node.execute),'accepted')
+        row=self.store.rows("SELECT * FROM requirements WHERE requirement_id='R-001'")[0]
+        self.assertEqual((row['status'],row['archive_commit']),('SATISFIED',base))
+        self.assertEqual(self.git('ls-remote','origin','main').split()[0],base)
+
+    def test_ac_errors_and_negative_decision_wait_for_request(self):
+        self.prepare()
+        self.request_review('R-001')
+        self.master.cycle()
+        self.master.pull('local','worker')
+        self.assertEqual(self.master.local(node.execute),'accepted')
+        job=self.master.pull('local','review')
+        key=execution_key(job)
+        one=dict(id='AC-01',result='SATISFIED',evidence='test_search')
+        two=dict(one,id='AC-02',result='UNSATISFIED')
+        result=dict(runtime='runtime',outcome='pass',evidence='반례',verdict='UNSATISFIED')
+        for items,reason in (([one],'AC 누락'),([one,one],'중복'),([one,dict(two,id='AC-99')],'미존재'),
+                             ([one,dict(two,evidence=' ')],'근거 누락'),([one,dict(two,result='SATISFIED')],'모순')):
+            with self.assertRaisesRegex(ValueError,reason):
+                self.master.report('local',key,dict(result,ac=items))
+        self.assertEqual(self.master.report('local',key,dict(result,ac=[one,two])),'accepted')
+        self.master.cycle()
+        self.assertIsNone(self.master.pull('local','wait'))
+        self.request_review('R-001')
+        self.master.cycle()
+        review=self.master.pull('local','repeat')
+        self.assertEqual(review['stage'],'final_review')
+        with self.store.transaction() as db:
+            db.execute('DELETE FROM verified_commits')
+        with self.assertRaisesRegex(ValueError,'Verify 근거 유실'):
+            self.master.report('local',execution_key(review),dict(result,ac=[one,two]))
+        self.master.cycle()
+        self.assertEqual(self.master.pull('local','recover')['stage'],'base_verify')
+
+    def test_declared_document_invalidates_shared_success(self):
+        from loop_manager_internal.git.completion import verification_input,reusable
+        from loop_manager_internal.git.repository import Repository
+        self.prepare()
+        manifest=self.source/'scripts/verify.json'
+        config=json.loads(manifest.read_text())
+        config['inputs']=['docs/domains/**/*.md']
+        manifest.write_text(packed(config))
+        self.git('commit','-am','inputs')
+        old=self.git('rev-parse','HEAD')
+        repo=Repository(self.store.rows('SELECT * FROM projects')[0],self.state,self.store)
+        repo.mirror=self.source
+        command_id,relevant=verification_input(repo,old,10)
+        self.assertNotEqual(command_id,verification_input(repo,old,11)[0])
+        (self.source/'docs/FUTURE_IDEAS.md').touch()
+        self.git('add','.')
+        self.git('commit','-m','ideas')
+        self.assertTrue(reusable(repo,old,'HEAD',relevant))
+        (self.source/'docs/domains/search.md').write_text('changed')
+        self.git('commit','-am','input')
+        self.assertFalse(reusable(repo,old,'HEAD',relevant))
+
+    def test_two_archives_keep_reviewed_base_and_reject_changed_bundle(self):
+        from tests.support.document_workflow import EXPORT
+        self.prepare()
+        for rid in ('R-001','R-002'):
+            self.request_review(rid)
+        self.master.cycle()
+        self.master.pull('local','worker')
+        with self.store.transaction() as db:
+            db.execute("UPDATE projects SET merged_at=1e12")
+        self.assertIsNone(self.master.pull('local','debounce'))
+        self.master.resident=False
+        for _ in range(5):
+            self.assertEqual(self.master.local(node.execute),'accepted')
+        self.assertEqual(len(self.calls),2)
+        self.assertEqual(len(self.store.rows("SELECT 1 FROM requirements WHERE status='SATISFIED'")),2)
+        self.assertEqual(len(self.store.rows('SELECT DISTINCT base_sha FROM requirement_reviews')),1)
+        self.assertEqual(len(self.store.rows('SELECT * FROM verified_commits')),1)
+        self.git('pull','--ff-only','origin','main')
+        path=self.source/EXPORT.replace('/changes/','/changes/archive/')/'requirement.md'
+        path.write_text(path.read_text(encoding='utf8')+'수정',encoding='utf8')
+        self.git('commit','-am','changed bundle')
+        self.git('push','origin','main')
+        self.master.cycle()
+        self.assertEqual([r['requirement_id'] for r in self.store.rows(
+            "SELECT * FROM requirements WHERE status='SATISFIED'")],['R-002'])

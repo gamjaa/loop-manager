@@ -6,12 +6,13 @@ import platform
 import re
 from tempfile import TemporaryDirectory
 
-from loop_manager_internal.agents.runner import Agent
+from loop_manager_internal.agents.runner import Agent,CallGuard
+from loop_manager_internal.application.final_review import validate
 from loop_manager_internal.catalog.workflow import rules
 from loop_manager_internal.execution.validation import verify_command,verify
 from loop_manager_internal.execution.validation_feedback import redact_secrets
 from loop_manager_internal.execution.verify_process import VerifyTerminationUncertain
-from loop_manager_internal.git import implementation
+from loop_manager_internal.git import implementation,completion
 from loop_manager_internal.git.repository import Repository,GitHub,GitError,MergeConflict,command
 from loop_manager_internal.storage.state import Store,packed
 
@@ -20,7 +21,7 @@ def capabilities(settings):
     def values(key,default):
         return settings.values.get('node',key,fallback=default).replace(',',' ').split()
     return dict(os=platform.system().lower(),tools=values('tools',''),slots=settings.max_ai,
-                providers=values('providers','codex claude'),roles=values('roles','worker reviewer verify'))
+                providers=values('providers','codex claude'),roles=values('roles','worker reviewer verify archive'))
 
 
 ENTRY={'scripts/verify.json','scripts/verify.ps1','scripts/verify.sh'}
@@ -60,10 +61,8 @@ def execute(task,state,root,settings,authorized):
     repo,target,stage=task['repo'],task['target_id'],task['stage']
     key=(repo,target)
     project=store.rows('SELECT * FROM projects WHERE repo=?',(repo,))[0]
-    row=store.task(*key)
-    branch,base=row['branch'],project['observed_base_sha']
+    base=project['observed_base_sha']
     git=Repository(project,state,store)
-    info=json.loads(row['worker_result'] or '{}')
     timeout=project['verify_timeout_seconds'] or settings.verify_timeout
 
     def check():
@@ -73,6 +72,48 @@ def execute(task,state,root,settings,authorized):
             raise GitError('base 변경 확인 필요')
 
     check()
+    if target.startswith('R-'):
+        review=store.rows("SELECT * FROM requirement_reviews JOIN requirements USING(repo,requirement_id) "
+                          "WHERE repo=? AND requirement_id=?",key)[0]
+        with completion.detached(git,base) as path:
+            shared,_=completion.verification_input(git,base,timeout)
+            if shared!=review['command'] or git.head(path)!=base or git.dirty(path):
+                raise GitError('검토 입력 불일치')
+            if stage=='archive':
+                validate(json.loads(review['criteria']),review['verdict'],json.loads(review['ac_evidence']))
+                if review['verdict']!='SATISFIED':
+                    raise GitError('보관 판정 누락')
+                commit=completion.publish(git,path,base,review,check)
+                return dict(outcome='pass',evidence=commit)
+            if stage=='base_verify':
+                definition=verify_command(path,timeout)
+                definition.environment.update(LOOP_VERIFY_HEAD_SHA=base)
+                passed,evidence=verify(definition)
+                check()
+                if git.dirty(path) or git.head(path)!=base:
+                    raise GitError('Verify 중 base 변경')
+                return dict(outcome='pass' if passed else 'blocked',evidence=redact_secrets(evidence),
+                            command=shared,tree=git.git('rev-parse',base+'^{tree}'))
+            agent=Agent(store,state,root,settings)
+            agent.before_call=check
+            prompt=(f"Requirement 최종 검토 {review['source_path']} base {base} "
+                    f"공통 Verify 통과 {review['verified_sha']} 명령 지문 {shared}\n"
+                    f"AC 목록 {review['criteria']}과 Spec, 구현, 테스트, 현재 제품 문서를 대조하세요.")
+            reply=agent.call(project,target,'final_review',path,prompt,generation=task['generation'],
+                             guard=CallGuard(repo,target,stage,task['generation'],task['input_fingerprint']))
+            if reply.kind!='SUCCESS':
+                raise GitError(f'{reply.kind}: {reply.message}')
+            check()
+            if git.dirty(path) or git.head(path)!=base:
+                raise GitError('최종 검토 중 변경')
+            items=reply.decision.get('ac')
+            validate(json.loads(review['criteria']),reply.decision['result'],items)
+            items=[dict(id=i['id'],result=i['result'],evidence=redact_secrets(i['evidence'])) for i in items]
+            return dict(outcome='pass',verdict=reply.decision['result'],ac=items,
+                        archived='/archive/' in review['source_path'],evidence=redact_secrets(reply.decision['evidence']))
+    row=store.task(*key)
+    branch=row['branch']
+    info=json.loads(row['worker_result'] or '{}')
     remote=git.remote_head(branch)
     if stage not in ('worker','verify','reviewer','publish'):
         raise GitError('지원하지 않는 단계')
@@ -182,7 +223,7 @@ def execute(task,state,root,settings,authorized):
 
     if stage=='verify':
         definition=verify_command(path,timeout)
-        definition.environment.update(LOOP_VERIFY_HEAD_SHA=head,LOOP_VERIFY_BASE_SHA='')
+        definition.environment.update(LOOP_VERIFY_HEAD_SHA=head)
         previous=row['candidate_sha']
         light=False
         if row['last_error']=='공통 문서 변경' and previous and previous==remote and row['verified_base_sha']:
@@ -190,7 +231,8 @@ def execute(task,state,root,settings,authorized):
             light=all(not p or p in ('docs/PRODUCT.md','docs/ARCHITECTURE.md')
                       or p.startswith('docs/domains/') for p in delta)
         check()
-        if light and definition.fingerprint==info.get('verified_command'):
+        shared,relevant=completion.verification_input(git,head,timeout,cwd=path)
+        if light and not any(relevant(p) for p in delta if p) and definition.fingerprint==info.get('verified_command'):
             evidence='공통 문서 경량 재확인. 이전 Verify 통과 '+previous
             passed=True
         else:
@@ -202,7 +244,7 @@ def execute(task,state,root,settings,authorized):
         defect=re.search(r'FAIL(?:ED|URE)?\b|AssertionError|error TS\d+|test[s]? failed|테스트 실패',evidence,re.I)
         outcome='pass' if passed else 'fail' if defect and 'timeout=True' not in evidence else 'blocked'
         return dict(outcome=outcome,evidence=evidence,tree=tree,command=definition.fingerprint,
-                    verified_head=head,context=info)
+                    verified_head=head,context=info,shared_command=shared)
 
     def receipt(role):
         return store.rows("SELECT evidence FROM validation_receipts WHERE repo=? AND target_id=? AND stage=? "

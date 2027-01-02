@@ -40,7 +40,8 @@ class WorkerDecision(Decision):
 
 
 class ReviewerDecision(Decision):
-    result: Literal['PASS','FAIL','USER_DECISION']
+    result: Literal['PASS','FAIL','USER_DECISION','SATISFIED','UNSATISFIED','UNRESOLVED']
+    ac: NotRequired[list[dict[str,str]]]
 
 
 @dataclass(frozen=True)
@@ -68,11 +69,15 @@ class AgentFailure:
 class CallGuard:
     repo: str
     scope: str
-    role: Role
+    role: Role | Literal['final_review']
     generation: int | None
     fingerprint: str | None
 
     def current(self,db):
+        if self.role=='final_review':
+            return db.execute("SELECT 1 FROM requirement_reviews WHERE repo=? AND requirement_id=? "
+                              "AND generation=? AND stage='final_review' AND input_fingerprint=?",
+                              (self.repo,self.scope,self.generation,self.fingerprint)).fetchone() is not None
         if self.role=='planner' and self.fingerprint is not None:
             return db.execute("SELECT 1 FROM requirement_states WHERE repo=? AND requirement_id=? AND source_oid=? "
                               "AND coalesce(judgment,'') NOT IN ('WITHDRAWN','ARCHIVED') "
@@ -117,12 +122,13 @@ def instructions(root,role):
     return content,hashlib.sha256(content.encode()).hexdigest()
 
 
-def decision(message: str,role: Role) -> PlannerDecision | WorkerDecision | ReviewerDecision:
+def decision(message: str,role: Role | Literal['final_review']) -> PlannerDecision | WorkerDecision | ReviewerDecision:
     raw = message.strip()
     if raw.startswith('```') and raw.endswith('```'):
         raw = raw.partition('\n')[2].rsplit('```',1)[0]
     value = json.loads(raw)
     if not isinstance(value,dict) or value.get('result') not in {
+            'final_review':('SATISFIED','UNSATISFIED','UNRESOLVED'),
             'planner':('PLANNED','SATISFIED','UNRESOLVED'),
             'worker':('CANDIDATE','CHECKPOINT','USER_DECISION','UNRESOLVABLE_CONFLICT'),
             'reviewer':('PASS','FAIL','USER_DECISION')}[role]:
@@ -145,9 +151,10 @@ class Agent:
         self.store,self.state_dir,self.root,self.settings = store,Path(state_dir),Path(runtime_root),settings
         self.before_call = None
 
-    def call(self,project,scope,role: Role,worktree,prompt,*,generation=None,complexity='medium',risk='medium',
+    def call(self,project,scope,role: Role | Literal['final_review'],worktree,prompt,*,generation=None,complexity='medium',risk='medium',
              documents=None,review=None,recheck: Recheck | None=None,guard=None,require_session=False,
              check_input: Callable[[],bool] | None=None) -> AgentSuccess | AgentFailure:
+        execution_role='reviewer' if role=='final_review' else role
         provider=project['provider']
         profile=PROFILES.get(provider)
         if not profile:
@@ -158,16 +165,16 @@ class Agent:
         if self.store.provider_waiting(profile.quota_key):
             return AgentFailure('USAGE_LIMIT',f'{provider} 사용 한도 대기 중')
         try:
-            model,effort=settings.profile(provider,role,complexity,risk)
+            model,effort=settings.profile(provider,execution_role,complexity,risk)
             if recheck:
                 effort=executor.recheck_effort(model,recheck.effort)
             target=ExecutionTarget(executor.executable,profile.provider,profile.quota_key,model,effort,
                                    settings.fast(provider),settings.agent_timeout)
             caps=executor.capabilities(target)
-            if (role not in caps.roles or (role=='reviewer' and not caps.read_only)
+            if (execution_role not in caps.roles or (execution_role=='reviewer' and not caps.read_only)
                     or ((require_session or recheck) and not caps.resume) or (effort and not caps.effort)):
                 return AgentFailure('CONFIGURATION',f'{provider} 실행기가 {role}의 필수 기능을 제공하지 않습니다.')
-            guidance,instruction_hash=instructions(self.root,role)
+            guidance,instruction_hash=instructions(self.root,execution_role)
         except (configparser.Error,ValueError,OSError) as error:
             return AgentFailure('CONFIGURATION',redact_secrets(str(error)))
         source_id=recheck.invocation_id if recheck else None
@@ -191,7 +198,7 @@ class Agent:
             extra,context=context_input(documents,prior,review,worktree)
             prompt+='\n\n'+extra
         invocation = uuid.uuid4().hex
-        request=Request(invocation,target,role,Path(worktree),self.state_dir,guidance,prompt,session)
+        request=Request(invocation,target,execution_role,Path(worktree),self.state_dir,guidance,prompt,session)
         if self.before_call:
             self.before_call()
         with self.store.transaction() as db:

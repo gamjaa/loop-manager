@@ -2,7 +2,7 @@
 
 ## 전환 환경 준비
 
-2-2 단독 실행은 개발 검증용이다. 등록 프로젝트의 원격 브랜치와 PR에 실제로 쓸 수 있다. 기존 DB·설정·작업물은 보존하고 [설정 예제](../config/config.ini.example)를 별도 파일로 복사한다. `[loop] max_ai_calls`는 1~128이고 `verify_timeout_seconds`는 양수다. `mode`·`max_workers`·`[accounts]`·Planner 역할·프로젝트별 INI 절·`[node:이름]`을 사용하면 시작 시 파일과 수정 방법을 안내한다.
+2-3 단독 실행은 개발 검증용이다. 등록 프로젝트의 원격 브랜치와 PR에 실제로 쓸 수 있다. 기존 DB·설정·작업물은 보존하고 [설정 예제](../config/config.ini.example)를 별도 파일로 복사한다. `[loop] max_ai_calls`는 1~128이고 `verify_timeout_seconds`는 양수다. `mode`·`max_workers`·`[accounts]`·Planner 역할·프로젝트별 INI 절·`[node:이름]`을 사용하면 시작 시 파일과 수정 방법을 안내한다.
 
 새 `--state-dir`에서 `init`으로 SQLite v4를 준비한다. 이전 DB는 이관하지 않는다. `add https://github.com/owner/repo.git --base main`으로 프로젝트를 등록하면 Master의 로컬 checkout 경로가 필요 없다. 관측용 Git mirror는 사용한다. 단독 실행과 Master는 같은 상태 경로에서 동시에 실행할 수 없다. 관리 CLI는 `LOOP_MASTER_URL`이 있으면 원격 API를 사용한다.
 
@@ -13,6 +13,13 @@
 - `manual start owner/repo T-007`은 관측된 실행 가능 Task를 예약하고 `loop-manager/T-007` 브랜치명만 반환한다. 사용자가 직접 해당 브랜치에 Push하고 `manual complete owner/repo T-007`을 접수하면 다음 관측 후 필수 Verify와 리뷰를 진행한다.
 - `[execution]`의 기본 한도는 Verify 연속 실패 3회, 리뷰 연속 실패 3회, 합산 교정 5회다. 같은 입력과 실패의 반복 또는 변경 없는 교정은 먼저 중단한다. `status`에서 차단 사유와 횟수, 보존 경로를 확인한다.
 - 원인을 해결한 후 `unblock owner/repo T-007`로 재평가를 요청한다. 다음 관측에서 횟수를 초기화하고 필수 검사를 다시 적용한다. 프로젝트 `resume`은 교정 횟수를 유지한다.
+
+### 최종 검토와 보관 복구
+
+- 이번 v4는 2-2 개발 DB와 구조가 다르다. 기존 파일을 보존하고 새 상태 경로에 초기화한다. 단독 실행은 구현 PR 병합 후 원격 base에 직접 보관 커밋을 Push할 수 있다. 로컬 역할을 제한한 경우 `verify reviewer archive`가 필요하다.
+- `status owner/repo`의 `requirements`에서 검토 단계, 판정, AC별 근거와 요청 결과를 확인한다. `requirement review owner/repo R-001`은 다음 관측에서 자격을 다시 확인한다. Task가 없거나 모두 취소된 기획도 요청할 수 있다. 미완료 Task와 식별 오류를 먼저 해결한다.
+- 미충족·보류는 기획이나 Spec을 수정하거나 후속 Task를 완료한 뒤 다시 검토한다. Verify 실패나 호출 장애, 보관 게시 실패 시 원인을 해결하고 재시도 대기 30초 이후 다시 실행한다. 게시 응답이 유실돼도 다음 관측에서 원격 이동을 먼저 확인한다.
+- 이미 보관됐지만 트레일러나 트리 근거가 없으면 해당 R-ID 의존만 보류한다. 위 검토 명령으로 현재 base와 보관본을 대조해 DB에서만 재확정한다. 수동으로 닫은 미병합 PR은 GitHub에서 다시 열거나 `unblock`으로 기존 PR을 다시 열도록 요청한다. 브랜치가 사라졌다면 Task 취소 여부를 결정한다.
 
 [검증 범위와 다음 단계](proposals/phase-2-execution-engine-and-workflow.md#완료-체크리스트)를 확인한다.
 

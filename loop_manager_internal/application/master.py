@@ -6,7 +6,7 @@ import secrets
 import sqlite3
 import time
 
-from loop_manager_internal.application import direct_commands
+from loop_manager_internal.application import direct_commands,final_review
 from loop_manager_internal.storage.state import packed, StateError
 
 TTL = 30
@@ -69,13 +69,17 @@ def correction(db,key,stage,result,settings):
 
 
 class Master:
-    def __init__(self,store,state,root,settings,runtime):
+    def __init__(self,store,state,root,settings,runtime,*,resident=True):
+        self.resident=resident
         self.runtime = runtime
         self.store,self.state,self.root,self.settings = store,state,root,settings
         self.ready = set()
         self.rotation = {}
         with store.transaction() as db:
             db.execute("UPDATE nodes SET seen=0")
+            db.execute("UPDATE requirement_reviews SET generation=generation+1,input_fingerprint=NULL "
+                       "WHERE EXISTS(SELECT 1 FROM assignments a WHERE a.repo=requirement_reviews.repo "
+                       "AND a.target_id=requirement_id AND a.result IS NULL AND (a.runtime!=? OR a.node='local'))",(runtime,))
             # A report queued by the old runtime must not renew its grant after a restart.
             pending=db.execute("SELECT repo,target_id FROM assignments WHERE runtime!=? AND result IS NULL",
                                (runtime,)).fetchall()
@@ -109,14 +113,14 @@ class Master:
                     raise StateError('등록되지 않은 Node')
                 return dict(name=name,result=action)
 
-        if args.command not in ('list','logs','usage','status','pause','resume','add','remove'):
+        if args.command not in ('list','logs','usage','status','pause','resume','add','remove','requirement'):
             raise StateError('아직 지원하지 않는 v2 명령입니다.')
         return direct_commands.execute(args,self.store,self.state)
 
     def active(self,name):
         return [list(execution_key(row)) for row in self.store.rows(
             "SELECT a.* FROM assignments a JOIN projects p USING(repo) "
-            "JOIN task_runs r ON r.repo=a.repo AND r.task_id=a.target_id "
+            "JOIN execution_inputs r USING(repo,target_id) "
             "WHERE a.node=? AND a.result IS NULL AND p.enabled=1 AND r.generation=a.generation "
             "AND r.input_fingerprint=a.input_fingerprint",(name,))]
 
@@ -134,7 +138,7 @@ class Master:
                 return {k:prior[k] for k in (*KEY,'node','request','runtime')}
             cap = json.loads(node['capabilities'])
             active = db.execute("SELECT stage FROM assignments WHERE node=? AND result IS NULL",(name,)).fetchall()
-            verifies = sum(row[0]=='verify' for row in active)
+            verifies = sum(row[0] in ('verify','base_verify') for row in active)
             candidates = db.execute("""
                 SELECT t.repo,t.task_id,t.status,t.wait_reason,t.source_oid,p.provider,p.required_os,p.observed_base_sha,
                        p.revision,r.candidate_sha,r.last_error,r.specification_fingerprint
@@ -171,12 +175,18 @@ class Master:
                 if generation is None:
                     continue
                 self.rotation[repo]=time.monotonic()
-                task = dict(repo=repo,target_id=target,node=name,generation=generation,stage=stage,
-                            input_fingerprint=fingerprint,authority=secrets.token_hex(32),request=request,runtime=self.runtime)
-                db.execute("INSERT OR REPLACE INTO assignments(repo,target_id,node,generation,stage,input_fingerprint,"
-                           "authority,request,runtime) VALUES(:repo,:target_id,:node,:generation,:stage,:input_fingerprint,"
-                           ":authority,:request,:runtime)",task)
-                return task
+                break
+            else:
+                review=final_review.claim(db,name,cap,self.ready,self.resident,verifies,len(active)-verifies>=cap['slots'],self.runtime)
+                if not review:
+                    return None
+                repo,target,generation,stage,fingerprint=review
+            task = dict(repo=repo,target_id=target,node=name,generation=generation,stage=stage,
+                        input_fingerprint=fingerprint,authority=secrets.token_hex(32),request=request,runtime=self.runtime)
+            db.execute("INSERT OR REPLACE INTO assignments(repo,target_id,node,generation,stage,input_fingerprint,"
+                       "authority,request,runtime) VALUES(:repo,:target_id,:node,:generation,:stage,:input_fingerprint,"
+                       ":authority,:request,:runtime)",task)
+            return task
 
     def report(self,name,key,result):
         if (not isinstance(key,(list,tuple)) or len(key)!=len(KEY) or type(key[2]) is not int
@@ -185,7 +195,7 @@ class Master:
         repo,target,generation,stage,fingerprint,_ = key
         with self.store.transaction() as db:
             job = db.execute("SELECT a.* FROM assignments a JOIN projects p USING(repo) "
-                             "JOIN task_runs r ON r.repo=a.repo AND r.task_id=a.target_id "
+                             "JOIN execution_inputs r USING(repo,target_id) "
                              "WHERE a.repo=? AND a.target_id=? AND a.node=? AND p.enabled=1 "
                              "AND r.generation=a.generation AND r.input_fingerprint=a.input_fingerprint",
                              (repo,target,name)).fetchone()
@@ -197,6 +207,8 @@ class Master:
                     or result.get('outcome') not in ('pass','blocked','fail')
                     or not isinstance(result.get('evidence'),str) or not result['evidence'].strip()):
                 raise ValueError('단계 결과 또는 실행 버전 오류')
+            if target.startswith('R-'):
+                return final_review.report(db,job,result)
             passed = result['outcome']=='pass'
             _,status,next_status = next(item for item in STAGES.values() if item[0]==stage)
             candidate = result.get('candidate_sha')
@@ -232,6 +244,8 @@ class Master:
                     db.executemany("UPDATE external_jobs SET state='OBSERVED' WHERE repo=? AND target=? "
                                    "AND kind='correction' AND job_key=?", [(*key_id,k) for k in result['notes']])
             if passed and stage=='verify':
+                db.execute("UPDATE task_runs SET verified_candidate=?,verified_tree=?,verify_command_fingerprint=? "
+                           "WHERE repo=? AND task_id=?",(candidate,result.get('tree'),result.get('shared_command'),*key_id))
                 db.execute("UPDATE task_runs SET verified_base_sha=(SELECT observed_base_sha FROM projects WHERE repo=task_runs.repo),"
                            "failure_counts=json_remove(failure_counts,'$.verify'),"
                            "failure_evidence=json_remove(failure_evidence,'$.verify') WHERE repo=? AND task_id=?",key_id)
@@ -265,7 +279,10 @@ class Master:
         key = execution_key(task)
         from loop_manager_internal.application.node import invoke
         result = invoke(execute,task,self.state,self.root,self.settings,lambda:list(key) in self.active('local'))
-        return self.report('local',key,dict(result,runtime=self.runtime))
+        accepted=self.report('local',key,dict(result,runtime=self.runtime))
+        if accepted=='accepted' and result['outcome']=='pass' and (task['stage']=='archive' or result.get('archived')):
+            self.cycle(self.ready.copy())
+        return accepted
 
     def cycle(self,repositories=None):
         from loop_manager_internal.catalog.workflow import observe
@@ -282,7 +299,7 @@ class Master:
             repository=Repository(project,self.state,self.store)
             try:
                 with repository.observation():
-                    observe(self.store,repository,GitHub(repo))
+                    observe(self.store,repository,GitHub(repo),timeout=project['verify_timeout_seconds'] or self.settings.verify_timeout)
                 if project['request_kind']=='register':
                     self.store.finish_project_request(repo,project['request_id'],'등록 완료')
                 self.ready.add(repo)

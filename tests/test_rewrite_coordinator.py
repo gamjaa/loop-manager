@@ -27,7 +27,7 @@ class CoordinatorTests(TestCase):
         return coordinator.run(self.args,self.store,self.state,self.root,self.root/'config/config.ini.example')
 
     def test_installed_local_node_and_pause(self):
-        def observe(store,repository,github):
+        def observe(store,repository,github,*,timeout):
             synchronize(store,repository.repo,'base',snapshot('cycle'),[])
         def execute(task,state,root,settings,authorized):
             self.assertTrue(authorized())

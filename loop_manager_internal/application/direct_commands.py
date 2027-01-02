@@ -53,6 +53,10 @@ def build_parser():
     for name in ('status','usage','logs'):
         item = commands.add_parser(name,help={'status':'실행·대기·요청 상태','usage':'역할·모델별 실제 사용량','logs':'현재 오류·호출 결과'}[name])
         item.add_argument('repository',nargs='?')
+    review = commands.add_parser('requirement',help='Requirement 최종 검토 요청')
+    review.add_argument('action',choices=['review'])
+    review.add_argument('repository')
+    review.add_argument('requirement_id')
     unblock = commands.add_parser('unblock',help='BLOCKED Task의 재평가 요청')
     unblock.add_argument('repository')
     unblock.add_argument('task_id')
@@ -83,6 +87,9 @@ def query(store, kind, repo=None):
                           'FROM projects'+condition+' ORDER BY repo',parameters)
     if kind=='status':
         return {'projects':query(store,'list',repo),
+                'requirements':store.rows('SELECT q.*,r.stage,r.verdict,r.ac_evidence,r.request_id,r.request_result '
+                                          'FROM requirements q LEFT JOIN requirement_reviews r USING(repo,requirement_id)'
+                                          +condition+' ORDER BY repo,requirement_id',parameters),
                 'pause':store.rows("SELECT * FROM pause_scopes WHERE repo IN ('*',?)",(repo,)) if repo
                         else store.rows('SELECT * FROM pause_scopes'),
                 'tasks':store.rows('SELECT p.repo,p.task_id,p.title,p.status,p.wait_reason,p.pr_url,p.block_reason,'
@@ -169,6 +176,17 @@ def execute(args,store,state_dir):
                        "feedback_mode='TELEGRAM_PENDING',request_result=NULL WHERE repo=? AND revision=?",
                        (request_id,repo,row['revision']))
         return {'request_id':request_id,'result':'등록 해제 요청 접수'}
+    if args.command=='requirement':
+        import uuid
+        with store.transaction() as db:
+            key=(repo,args.requirement_id)
+            if not db.execute("SELECT 1 FROM requirements JOIN projects USING(repo) WHERE repo=? AND requirement_id=? "
+                              "AND status='ACTIVE' AND enabled=1",key).fetchone():
+                raise StateError('검토 가능한 Requirement가 없습니다.')
+            row=db.execute("INSERT INTO requirement_reviews(repo,requirement_id,request_id) VALUES(?,?,?) "
+                           "ON CONFLICT(repo,requirement_id) DO UPDATE SET request_id=CASE WHEN request_result IS NULL THEN coalesce(request_id,excluded.request_id) ELSE excluded.request_id END,"
+                           "request_result=NULL RETURNING request_id",(*key,uuid.uuid4().hex)).fetchone()
+            return dict(request_id=row[0],result='최종 검토 요청 접수')
     if args.command=='unblock':
         return {'request_id':store.request(repo,args.task_id,'unblock'),'result':'차단 재평가 요청 접수'}
     if args.command=='manual':

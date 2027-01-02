@@ -12,6 +12,14 @@ Master.report는 배정 세대와 권한을 대조한 뒤 후보·실패 횟수�
 
 Task의 명세 지문에는 소속 변경 문서, Product·Architecture, 참조하거나 후보에서 바꾼 Domain이 들어간다. 열린 PR은 관련 변경이나 교정 요청을 관측하면 Draft로 돌린다. Product·Architecture 변경으로 재검토할 때 코드와 관련 Domain이 그대로이고 검증 명령 지문이 유지되면 이전 성공을 근거로 Reviewer가 재확인한다. 코드나 관련 Domain이 바뀌면 Verify부터 다시 실행한다.
 
+### 병합과 최종 검토 (2-3)
+
+[관측](../loop_manager_internal/catalog/workflow.py)은 병합된 PR의 HEAD와 변경 문서를 대조하고 [최종 검토](../loop_manager_internal/application/final_review.py)는 공용 파서의 AC 목록과 검토 자격을 고정한다. `execution_inputs` 뷰에서 T-ID와 R-ID의 세대·입력 지문을 조회한다. 두 종류 모두 v2 배정 키와 보고 중복 검사를 거친다. 최종 검토는 기존 읽기 전용 Reviewer를 사용하고 호출 역할은 `final_review`로 남긴다.
+
+프로젝트별로 진행 중인 `base_verify`와 `archive`는 각각 하나다. 전체 Verify가 통과한 후보와 병합 트리가 같거나 문서 변경 외에 후보와 동일한 diff만 적용되면 병합 커밋을 등록한다. 동일한 명령·정의·시간 제한·실행 환경 지문에서 코드와 검증 입력 변경이 없으면 선행 검증을 공유한다. 나머지는 base 전체 Verify 후 대기 중인 검토에 함께 반영한다. 상시 조율은 새 병합을 관측한 뒤 30초간 합류를 기다린다.
+
+[Git 근거](../loop_manager_internal/git/completion.py)는 임시 detached Worktree에서 기획 폴더 전체를 이동한다. 검토한 base와 이동 직전 부모 사이에는 다른 기획의 순수 보관 이동만 허용한다. 첫 부모 이력에서 `R-ID`, `Reviewed-Base`, `Requirement-Tree`, `Verdict` 트레일러와 이동 전후 경로·트리, 현재 보관본을 확인한다. 직접 재검토한 보관본은 해당 트리의 DB 판정을 사용한다.
+
 > 3절의 v4 저장 계약과 11절의 갱신 계약을 적용한다. 나머지 절은 전환 전 구조이며 단계별로 교체한다.
 
 ## 1. 구조와 책임
@@ -59,7 +67,7 @@ Observer는 원격 base·Requirement별 Git Blob OID·G 정의·PR 상태를 구
 | 테이블 | 원본과 보존 기준 |
 |---|---|
 | `requirements`, `tasks`, `task_tombstones` | 저장소별 ID와 소속을 고정한다. 의존 목록은 Git 원문에서 다시 만든다. 공용 파서가 병합·보관 근거를 반영해 대기 사유와 준비 시각을 결정하며, 자동 배정과 수동 예약은 같은 판정을 사용한다. 철회 행과 취소 ID를 보존한다. |
-| `task_runs`, `requirement_reviews`, `verified_commits` | 실행 세대·입력·후보·병합 HEAD와 작업 경로, 검토·공유 검증 근거를 나눈다. 최종 검토와 보관 처리는 2-3에서 연결한다. |
+| `task_runs`, `requirement_reviews`, `verified_commits` | 실행 세대·입력·후보·병합 HEAD와 작업 경로, 검토·공유 검증 근거를 나눈다. 최종 검토의 AC별 판정과 보관 대기를 구별한다. |
 | `managed_prs`, `agent_calls` | PR 하나당 Task 하나, Task당 열린 PR은 최대 하나다. 호출 ID별 사용량 행은 임시 파일 정리 뒤에도 남긴다. |
 | `projects`, `nodes`, `project_nodes`, `pause_scopes` | 프로젝트와 Node 설정, 경로·가용 상태·일시정지 범위를 저장한다. |
 | `assignments`, `validation_receipts` | [배정 권한과 보고](design/multi-node.md#summary)를 확인하고 단계 결과와 다음 상태를 함께 기록한다. |

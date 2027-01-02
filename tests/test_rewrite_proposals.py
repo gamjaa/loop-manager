@@ -38,7 +38,7 @@ class ImplementationTests(TestCase):
         item['head']['sha']='c'*40
         with self.store.transaction() as db:
             pr.record_pull(db,self.repo,dict(item,merged_at=None),'T-002')
-            self.assertEqual(db.execute('SELECT status FROM tasks').fetchone()[0],'READY')
+            self.assertEqual(db.execute('SELECT status FROM tasks').fetchone()[0],'BLOCKED')
             pr.record_pull(db,self.repo,item,'T-002')
             self.assertIsNone(db.execute('SELECT validated_head FROM managed_prs').fetchone()[0])
             self.assertEqual(db.execute('SELECT merged_head_sha FROM task_runs').fetchone()[0],'c'*40)

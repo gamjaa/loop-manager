@@ -1,9 +1,10 @@
 """Implementation PR evidence and comments for one Task."""
 import json
 import re
+import time
 
 from loop_manager_internal.execution.validation_feedback import redact_secrets
-from loop_manager_internal.storage.state import packed
+from loop_manager_internal.storage.state import Store,packed
 
 
 METADATA = re.compile(r'<!-- loop-manager:metadata (\{[^\n]+\}) -->')
@@ -70,12 +71,25 @@ def record_pull(db,repo,pull,task):
                 state,int(pull.get('draft',False)),{True:'CLEAN',False:'CONFLICT',None:'UNKNOWN'}[pull.get('mergeable')],
                 head if validated==head else None))
     if state=='MERGED':
+        cancelled=db.execute("SELECT 1 FROM task_tombstones WHERE repo=? AND task_id=?",(repo,task)).fetchone()
         changed=db.execute("UPDATE tasks SET status='MERGED',pr_url=?,block_reason=NULL,wait_reason=NULL WHERE repo=? AND task_id=? "
-                           "AND status NOT IN ('CANCELLED','MERGED')",(pull['html_url'],repo,task))
+                           "AND status!='MERGED'",(pull['html_url'],repo,task))
         if changed.rowcount:
             db.execute("UPDATE task_runs SET merged_head_sha=?,generation=generation+1 WHERE repo=? AND task_id=?",
                        (head,repo,task))
+            if cancelled:
+                Store.notify(db,f'merged:{repo}:{task}',repo,task,f'{task} 취소와 병합이 겹쳤습니다. {head}')
+            db.execute("UPDATE projects SET merged_at=? WHERE repo=?",(time.time(),repo))
+    elif state=='CLOSED':
+        changed=db.execute("UPDATE tasks SET status='BLOCKED',block_reason='미병합 PR 닫힘',wait_reason=NULL,pr_url=? "
+                           "WHERE repo=? AND task_id=? AND (pr_url=? OR pr_url IS NULL) AND status NOT IN ('MERGED','CANCELLED','BLOCKED')",
+                           (pull['html_url'],repo,task,pull['html_url']))
+        if changed.rowcount:
+            Store.notify(db,f'closed:{repo}:{pull["number"]}:{head}',repo,task,f'{task} 미병합 PR 닫힘. Reopen 또는 취소하세요.')
+            db.execute("UPDATE task_runs SET generation=generation+1,input_fingerprint=NULL WHERE repo=? AND task_id=?",(repo,task))
     elif state=='OPEN':
+        db.execute("UPDATE tasks SET status='PR_OPEN',block_reason=NULL WHERE repo=? AND task_id=? "
+                   "AND status='BLOCKED' AND block_reason='미병합 PR 닫힘'",(repo,task))
         db.execute("UPDATE tasks SET pr_url=?,status='PR_OPEN' WHERE repo=? AND task_id=? "
                    "AND status='READY' AND pr_url IS NULL",(pull['html_url'],repo,task))
 

@@ -22,7 +22,7 @@ CREATE TABLE projects (
  base_branch TEXT NOT NULL, provider TEXT NOT NULL CHECK(provider IN ('codex','agy','claude')),
  workers INTEGER NOT NULL DEFAULT 1 CHECK(workers>0), verify_timeout_seconds INTEGER, notification_level TEXT,
  model_overrides TEXT, quota_thresholds TEXT, required_os TEXT, enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
- revision INTEGER NOT NULL DEFAULT 1, observed_base_sha TEXT,
+ revision INTEGER NOT NULL DEFAULT 1, observed_base_sha TEXT, merged_at REAL,
  request_id TEXT, request_kind TEXT, feedback_mode TEXT,
  request_result TEXT, last_error TEXT
 );
@@ -41,6 +41,8 @@ CREATE TABLE requirement_reviews (
  repo TEXT NOT NULL, requirement_id TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0,
  input_fingerprint TEXT, base_sha TEXT, verdict TEXT CHECK(verdict IN ('SATISFIED','UNSATISFIED','UNRESOLVED')),
  ac_evidence TEXT, request_id TEXT, request_result TEXT,
+ stage TEXT CHECK(stage IN ('base_verify','final_review','archive')), retry_after REAL,
+ basis TEXT, criteria TEXT, bundle_tree TEXT, base_tree TEXT, command TEXT, verified_sha TEXT,
  PRIMARY KEY(repo,requirement_id), FOREIGN KEY(repo,requirement_id) REFERENCES requirements(repo,requirement_id)
 );
 CREATE TABLE tasks (
@@ -60,7 +62,7 @@ CREATE TABLE task_runs (
  repo TEXT NOT NULL, task_id TEXT NOT NULL,
  generation INTEGER NOT NULL DEFAULT 0, input_fingerprint TEXT, specification_fingerprint TEXT,
  worktree TEXT, worktree_root TEXT, repo_path TEXT, cache_root TEXT, worker_override TEXT,
- candidate_tree_sha TEXT, verified_base_sha TEXT, merged_head_sha TEXT, interrupted_at REAL,
+ candidate_tree_sha TEXT, verified_base_sha TEXT, verified_candidate TEXT, verified_tree TEXT, verify_command_fingerprint TEXT, merged_head_sha TEXT, interrupted_at REAL,
  failure_counts TEXT NOT NULL DEFAULT '{}', failure_evidence TEXT, correction_count INTEGER NOT NULL DEFAULT 0,
  candidate_sha TEXT, worker_result TEXT, published INTEGER NOT NULL DEFAULT 0 CHECK(published IN (0,1)),
  progress_at REAL NOT NULL DEFAULT (CAST(strftime('%s','now') AS REAL)), retry_after REAL, last_error TEXT,
@@ -121,6 +123,16 @@ CREATE TABLE assignments (
  generation INTEGER NOT NULL, stage TEXT NOT NULL, input_fingerprint TEXT NOT NULL, authority TEXT NOT NULL UNIQUE,
  runtime TEXT NOT NULL, request TEXT NOT NULL, result TEXT, PRIMARY KEY(repo,target_id), UNIQUE(node,request)
 );
+CREATE UNIQUE INDEX one_final_operation ON assignments(repo,stage)
+ WHERE stage IN ('base_verify','archive') AND result IS NULL;
+CREATE TRIGGER revoke_review_assignment AFTER UPDATE OF generation ON requirement_reviews
+WHEN NEW.generation != OLD.generation
+BEGIN
+ UPDATE assignments SET result='revoked' WHERE repo=NEW.repo AND target_id=NEW.requirement_id AND result IS NULL;
+END;
+CREATE VIEW execution_inputs AS
+ SELECT repo,task_id AS target_id,generation,input_fingerprint FROM task_runs
+ UNION ALL SELECT repo,requirement_id,generation,input_fingerprint FROM requirement_reviews;
 CREATE TRIGGER revoke_task_assignment AFTER UPDATE OF generation ON task_runs
 WHEN NEW.generation != OLD.generation
 BEGIN
@@ -184,7 +196,8 @@ class Store:
 
     def _validate(self,db):
         if (db.execute('PRAGMA application_id').fetchone()[0] != APPLICATION_ID
-                or db.execute('PRAGMA user_version').fetchone()[0] != SCHEMA_VERSION):
+                or db.execute('PRAGMA user_version').fetchone()[0] != SCHEMA_VERSION
+                or not db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='execution_inputs'").fetchone()):
             raise StateError(f'{self.path} 지원하지 않는 DB 스키마입니다. 원본을 보관하고 새 --state-dir에서 init을 실행하세요.')
         if db.execute('PRAGMA journal_mode').fetchone()[0].lower() != 'wal':
             raise StateError('운영 DB가 WAL 모드가 아닙니다.')
@@ -223,7 +236,7 @@ class Store:
     def task(self, repo, task_id):
         rows = self.rows('SELECT p.*,r.generation,r.input_fingerprint,r.worktree,r.candidate_sha,'
                          'r.manual_mode,r.request_id,r.request_kind,r.feedback_mode,r.request_result,'
-                         'r.retry_after,r.last_error,r.published,r.progress_at,r.worker_result,r.candidate_tree_sha,r.verified_base_sha,r.specification_fingerprint FROM tasks p JOIN task_runs r '
+                         'r.retry_after,r.last_error,r.published,r.progress_at,r.worker_result,r.candidate_tree_sha,r.verified_base_sha,r.verified_candidate,r.verified_tree,r.verify_command_fingerprint,r.specification_fingerprint FROM tasks p JOIN task_runs r '
                          'USING(repo,task_id) WHERE repo=? AND task_id=?', (repo, task_id))
         if not rows:
             raise StateError(f'등록된 Task가 없습니다: {task_id}')
