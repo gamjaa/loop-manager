@@ -2,7 +2,7 @@
 
 이전: [2단계: Planner 제거와 실행 엔진 통합](phase-2-execution-engine-and-workflow.md) | [전체 로드맵](../DOCUMENT_WORKFLOW.proposal.md) | 다음: [4단계: 무클론 Master와 Node 저장소 캐시](phase-4-mirrorless-master-and-repo-cache.md)
 
-[2단계](phase-2-execution-engine-and-workflow.md#완료-체크리스트)에서 중앙 계정 관리를 제거하고 Codex·Claude를 Node 기본 인증으로 전환했다는 전제에서 진행한다. 이 단계에서는 `agy` 실행기를 활성화하고 세 Provider의 모델·세션 관리와 사전 사용량 한도 제어를 완성한다. SQLite v4·프로토콜 v2를 유지하고 1·2단계 통합 배포 이후 별도로 배포한다.
+[2단계](phase-2-execution-engine-and-workflow.md#완료-체크리스트)에서 중앙 계정 관리(`[accounts]`·`account_limits`)를 제거하고 공통 실행 엔진을 구축했다는 전제에서 진행한다. 이 단계에서는 기존 전용 홈(`automation-*`·`reuse_auth`·`provider_home.py`·`windows_runtime.py`)과 세션 파일 자동 삭제 로직을 제거하고, `codex`·`agy`·`claude`의 기본 CLI 홈 공유·고정 플래그·세션 보관, `models` 탐색·역할/모델 예외, 역할별 AI 호출 시간 제한, `verify init` AI 분석 폴백과 사전 사용량 한도 제어를 완성한다. 4단계 완료 후 일괄 전환하므로 중간 배포 호환 경로는 두지 않는다.
 
 ## 최우선 지원 Provider와 Node의 기존 로그인 재사용
 
@@ -133,6 +133,7 @@ Master는 Provider별로 **남겨 둘 잔여량 비율**(기본: 5시간 한도�
 6. 최초 호출과 재개에서 각 Provider의 고정 옵션, 기존 로그인과 역할별 프로젝트 지침·스킬 노출을 확인한다. 프로젝트 Hook과 MCP가 동일한 CLI 옵션의 기본 동작을 따르는지 비교한다.
 7. Reviewer에 역할별 권한 옵션이 전달되고 Git 명령 없이 파일별 diff·변경 전 원문·검증 근거를 읽을 수 있는지 확인한다. 검토 중 별도 변경이 생기면 로컬 변경을 보존하고 기존 판정을 적용하지 않는지 확인한다.
 8. [자동 교정](phase-2-execution-engine-and-workflow.md#자동-교정과-중단-기준) 중 Provider 오류·한도 대기·Node 재연결·보고 재전송으로 교정 횟수가 늘거나 초기화되지 않는지 확인한다. 실제 재호출의 사용량은 호출별로 기록한다. 다섯 번째 교정 뒤 통과한 후보는 게시하고 추가 교정이 필요한 후보는 차단하는 기본값 경계를 확인한다.
+9. [2단계 초기화](phase-2-execution-engine-and-workflow.md#verify-설정이-없는-프로젝트의-초기화)에서 사용한 세 가지 예제(명확한 명령, 추가 판단 필요, 기존 설정 존재)를 다시 실행한다. 판단 필요 사례만 `verify_init` 호출로 이어진다. 한도에 걸리면 슬롯을 반환하고 같은 요청으로 재개한다. AI 분석 뒤에도 범위 밖 편집·검증 실패·판단 불가는 게시하지 않는다.
 
 ## 공통 실행과 세션 관리
 
@@ -262,12 +263,14 @@ Node가 실제 실행 환경에서 활성 Provider만 확인한다. 시작·CLI 
 
 ## 완료 체크리스트
 
-- [ ] Codex·Antigravity·Claude의 Worker와 Reviewer가 기본 로그인, 역할별 옵션, 결과 형식과 오류 분류 기준을 따른다. Claude는 공식 문서·모의 테스트로 판정하고 실환경 결과와 구분했다.
+- [ ] 기존 전용 홈(`automation-*`·`reuse_auth`·`provider_home.py`·`windows_runtime.py`)과 세션 파일 자동 삭제 로직을 제거했다. Codex·Antigravity·Claude의 Worker와 Reviewer가 기본 CLI 홈 공유, 역할별 고정 옵션, 결과 형식과 오류 분류 기준을 따른다. Claude는 공식 문서·모의 테스트로 판정하고 실환경 결과와 구분했다.
+- [ ] 임시 CLI 홈에 기존 개인 설정·대화를 둔 상태에서 Manager가 생성한 세션만 보관 대상으로 선택하고, 보관 미지원·실패 시 원문을 유지한다. 로그인·모델·한도 조회와 실제 호출에 같은 홈을 전달하며 개인 파일을 복사·삭제하지 않는다.
 - [ ] Worker는 같은 Task의 유효한 세션만 재개하고, Reviewer는 매번 새 세션을 사용한다. 세션 유실·재점검·시간 초과·중단 후 작업물을 보존하고 개인 대화를 삭제하지 않는다.
-- [ ] Node별 모델 탐색과 갱신, Worker 6단계 및 프로젝트·Task 예외, 단일 Reviewer 설정, 재점검 effort 상한, 미지원 조합 보류를 확인했다.
-- [ ] 5시간·주간 잔여량 기준을 각각 또는 함께 적용할 수 있다. 제한 시 해당 호출만 슬롯을 반환하고 10분 간격 재확인으로 조기 해제된다. 사전 조회 실패·미지원과 실제 한도 소진의 복구 경로를 구분한다.
+- [ ] `models [--refresh]` 탐색과 갱신, `project show --models`, Worker 6단계 및 프로젝트·Task 예외, 단일 Reviewer 설정, 재점검 effort 상한(`xhigh`), 미지원 조합 보류를 확인했다.
+- [ ] 역할별 AI 호출 시간 제한(Worker 60분·재점검 30분·리뷰 30분·`verify init` 15분) 설정·프로젝트 예외와 `verify init` AI 분석 폴백(`balanced,medium`), 시간 초과 시 하위 프로세스 종료·변경 보존을 확인했다.
+- [ ] 5시간·주간 잔여량 기준을 각각 또는 함께 적용할 수 있다. 제한 시 해당 호출만 슬롯을 반환하고 10분 간격 재확인으로 조기 해제된다. 사전 조회 실패·미지원만으로 차단하지 않는다. 이때 실제 `USAGE_LIMIT`가 발생하면 신뢰 가능한 재시도 시각을 우선하며 없으면 15분 뒤 다음 실제 호출로 복구를 확인한다.
 - [ ] 누적 사용량·보고 재전송·호출 재시도에서 실제 호출별 사용량과 자동 교정 횟수를 중복 집계하지 않는다. 계정 식별자와 실제 잔여율이 Master·로그·알림으로 전달되지 않는다.
-- [ ] [검증 시나리오](#검증-시나리오)와 기존 Codex·Claude의 실행 회귀를 확인했다. 추가 DB 이관이나 프로토콜 전환 없이 [공통 완료 기준](../DOCUMENT_WORKFLOW.proposal.md#공통-완료-기준)을 충족해 3단계를 별도 배포할 수 있다.
+- [ ] [검증 시나리오](#검증-시나리오)와 기존 Codex·Claude의 실행 회귀를 확인하고 [공통 완료 기준](../DOCUMENT_WORKFLOW.proposal.md#공통-완료-기준)을 통과해 4단계로 넘길 준비를 마쳤다.
 
 ## 참고 사례
 

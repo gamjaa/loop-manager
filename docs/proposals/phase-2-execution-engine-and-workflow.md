@@ -2,21 +2,22 @@
 
 이전: [1단계: 문서 체계와 `product-design` 스킬 개편](phase-1-docs-and-skills.md) | [전체 로드맵](../DOCUMENT_WORKFLOW.proposal.md) | 다음: [3단계: Provider(`codex`·`agy`·`claude`)와 사전 사용량 한도 제어](phase-3-providers-and-quota.md)
 
-이 문서는 Planner를 제거하고 확정된 Task부터 실행하는 **핵심 런타임 전환(SQLite 스키마 v4, Master·Node 프로토콜 v2)**을 정의한다. 단독 실행(`run`)과 상시 실행(`master`·`node`)을 공통 실행 엔진으로 통합하고, Requirement 최종 검토·보관, Worker의 현재 제품 문서 갱신, 운영 CLI와 `loop-manager` 스킬을 포함한다.
+이 문서는 Planner를 제거하고 확정된 Task부터 실행하는 **핵심 런타임 전환(신규 SQLite v4, Master·Node 프로토콜 v2)**을 정의한다. 단독 실행(`run`)과 상시 실행(`master`·`node`)을 공통 실행 엔진으로 통합하고, Requirement 최종 검토·보관, Worker의 현재 제품 문서 갱신, 운영 CLI와 `loop-manager` 스킬을 포함한다.
 
 ## 전환 경계와 제거 대상
 
-기존 DB·백업의 자동 이관은 생략한다. 새 DB 스키마(v4)와 Master·Node 통신 버전(v2)을 함께 올리고, 호환되지 않는 DB·Node·폐기된 설정(`mode=planner` 등)은 시작 시 위치와 조치 방법을 안내한다. 기존 데이터는 자동 삭제하거나 초기화하지 않는다.
+이전 버전 DB·프로토콜과의 호환이나 자동 이관은 고려하지 않고 신규 DB(v4)와 Master·Node 통신(v2)을 새로 개발한다. 4단계까지 모두 완료한 뒤 일괄 전환·사용하므로 중간 단계의 실운영 호환 경로는 두지 않는다. 단, 호환되지 않는 구 DB·폐기된 설정(`mode=planner` 등)을 만나면 원본을 자동 삭제·초기화하지 않고 위치와 조치 방법을 안내한다.
 
-이 단계에서 [1단계 스킬](phase-1-docs-and-skills.md#완료-체크리스트)과 런타임을 함께 전환한다. 기존 Codex·Claude는 Node 기본 인증으로 실행한다. [3단계](phase-3-providers-and-quota.md)에서 활성화할 `agy`와 사전 사용량 제어를 기다리지 않고 구현부터 보관까지 진행할 수 있어야 한다.
+이 단계에서는 [1단계](phase-1-docs-and-skills.md)의 파서·지침 위에 공통 실행 엔진과 운영 체계를 먼저 완성한다. 중앙 계정 관리(`[accounts]`·`account_limits`)를 제거하고 기존 실행기/모의 실행기 경계로 구현부터 보관까지 검증한다. 전용 `automation-*` 홈·`reuse_auth` 제거, 기본 CLI 홈 공유·고정 플래그, `agy` 실행, `models` 탐색·예외, 역할별 AI 시간 제한, `verify init` AI 분석 폴백과 사전 사용량 한도 제어는 [3단계](phase-3-providers-and-quota.md)에서 일괄 전환한다.
 
 | 영역 | 제거 | 유지·변경 |
 |---|---|---|
-| 실행 설정 | `[loop] mode`, Provider의 `planner` 역할 설정, Planner 전용 검증 예외와 Node `planner` 역할 | 정적 모델·레벨·Reviewer·`verify_timeout_seconds` 기본값은 `config.ini` 유지. 프로젝트·Node·임계점·예외는 SQLite v4 관리. Node의 `worker`·`verify`·`reviewer`·`archive` 역할과 `PAUSED`·`DRAINING` 유지 |
-| 계정 관리 | Master의 `[accounts]`, Node별 계정 매핑, 중앙 계정 동시 실행 예약, `account_limits` 테이블과 관련 분기·테스트 | Node의 기존 CLI 인증을 사용한다. 계정 식별자·인증 정보는 Node에만 둔다. Node별 실행 슬롯은 유지한다. |
-| 실행 지침 | `docs/AGENTS.planner.md`, 계획 전용 결과 형식·세션·프롬프트, `docs/PLANS.md` 복사와 런타임 참조 | 작성 규칙은 `product-design`으로 이전. 공통 품질 기준(`references/quality.md`)과 파싱·의존성 검증 로직은 런타임과 공유 |
+| 실행 진입점·부트스트랩 | 단독 `run`의 원격 자가 부트스트랩(`launcher.py`·`HANDOFF_EXIT`), `manual start`의 로컬 Worktree 준비(`PREPARING`·`manual-*.lock`), `master --no-local` 플래그 | `run`은 설치본에서 공통 엔진 + 프로세스 내 로컬 Node로 직접 실행. `master`는 기본 조율 전용이며 `--local` 지정 시 로컬 Node 참여. 자동 갱신은 `master --update-branch`와 원격 Node 동기화로 일원화 |
+| 실행 설정 | `[loop] mode`, `[loop] max_workers`, `[accounts]`, Provider의 `planner` 역할 설정, Planner 전용 검증 예외, Node `planner` 역할, `[owner/repo]`·`[owner/repo/G-*]`·`[node:*]` INI 프로젝트/계정 섹션(시작 시 위치·조치와 함께 거부) | 정적 기본값(`max_ai_calls`, 모델 별칭, `level1`~`level6`, 기본 Reviewer, `fast_mode`, `verify_timeout_seconds`, `[execution]`, `[telegram]`)과 Node 시작 설정은 `config.ini` 유지. 프로젝트·Node·임계점·예외는 SQLite v4 관리. Node의 `worker`·`verify`·`reviewer`·`archive` 역할과 `PAUSED`·`DRAINING` 유지 |
+| 계정 관리 | Master의 `[accounts]`, Node별 계정 매핑, 중앙 계정 동시 실행 예약, `account_limits` 테이블과 관련 분기·테스트 | Node별 실행 슬롯은 유지하고 중앙 계정 한도 관리를 제거한다. 3단계에서 세 Provider를 Node 기본 CLI 홈 공유로 전환한다. |
+| 실행 지침·문서·스크립트 | `docs/AGENTS.planner.md`, 계획 전용 결과 형식·세션·프롬프트, `docs/PLANS.md`, `scripts/copy-project-files.{sh,ps1}`, `docs/EXECUTION_ENVIRONMENTS.proposal.md` | 작성 규칙·템플릿 6종은 `product-design`으로 이전. 공통 품질 기준(`references/quality.md`)과 파싱·의존성 검증 스크립트(`skills/product-design/scripts/`)를 런타임과 직접 공유하며 `version(root)` 지문에 포함 |
 | 계획 자동화 | 계획 대상 탐색·재계획, 계획 PR·브랜치·작업 공간·피드백·게시 재시도·알림, 개별 Task 보관 | `planning/proposals.py`와 `planning/feedback.py`에서 구현 PR 식별·관측·기록·의견 처리·사용량 집계를 먼저 분리. 구현 PR의 Draft·재검토 유지 |
-| 작업 배정 | `R-ID`를 Planner로 해석하는 분기와 계획 결과 수신 | `T-ID`에는 구현·검증·리뷰, `R-ID`에는 최종 검토·보관을 배정한다. v4·v2에서 `codex`·`agy`·`claude`를 표현하되 해당 실행기를 지원하는 Node에만 배정한다. |
+| 작업 배정 | `R-ID`를 Planner로 해석하는 분기와 계획 결과 수신 | `T-ID`에는 구현·검증·리뷰, `R-ID`에는 최종 검토·보관을 배정한다. v4·v2에서 `codex`·`agy`·`claude`를 수용하되 해당 실행기를 지원하는 Node에만 배정한다. |
 | 원격 소유권 | `planner`·`executor` 분리 인수 | 저장소·`base` 조합당 단일 소유자. `owners`와 `takeover --expect` 유지(조회 실패·시간 경과로 자동 인수 금지) |
 
 ## Manager 실행 흐름
@@ -134,6 +135,7 @@ Reviewer는 최신 Requirement의 각 `AC`를 Spec, 구현, 테스트, 현재 �
 - **보관 방식(현행 유지)**: Manager가 선정한 보관 대상을 `archive` 역할의 Node가 최신 `base`의 임시 Worktree(detached HEAD)에서 `docs/changes/[R-ID] .../` 전체를 `docs/changes/archive/`로 이동해 `base`에 직접 Push한다. 같은 저장소·`base`에는 한 번에 하나만 보관한다.
 - **보관 커밋 트레일러**: 환경 이전에 대비해 보관 커밋 메시지에 `R-ID`, 검토한 `base` 커밋, 검토한 문서 묶음의 Git 트리 ID, 판정 결과를 Git 트레일러로 남긴다.
 - **완료·보관 일관성**: 완료 판정 적용 직전 최신 상태를 재확인해 기획·Spec 변경, 미완료 Task 추가, 철회, 구현 변경(다른 기획의 순수 보관 이동 제외)이 있으면 판정을 무효화한다. **`R-ID` 선행 조건은 원격 `base`에 보관 커밋이 관측돼 완료가 확정된 시점에 충족**한다. 게시만 실패했다면 입력이 유효한 동안 보관만 재시도한다.
+- **순수 보관 이동의 근거** — 검토한 묶음의 트리 ID, 보관 커밋 부모의 활성 폴더 트리 ID, 보관 커밋의 같은 이름 보관 폴더 트리 ID가 일치해야 한다. 원래 경로가 사라지고 보관 경로가 새로 생겼으며 그 밖의 변경이 없는지 확인한다. 상위 `docs/changes` 트리 SHA는 경로가 바뀌면 달라진다. 검토한 `base`와 보관 직전 부모가 다르면 사이의 커밋도 다른 기획의 순수 보관 이동인지 확인한다. 이 조건은 [4단계 원격 관측](phase-4-mirrorless-master-and-repo-cache.md#github-api-관측-계약과-rate-limit잘림-방지)에도 적용한다.
 - **보관 복구와 재확인**: 신규 DB 복구 시 보관 커밋 트레일러와 이동 전후 문서 묶음 트리 일치를 검증한다. 수동 이동이나 이력 변형 등으로 신뢰할 근거가 없는 이미 보관된 `R-ID`에 후속 Task가 의존하면 해당 의존 조건만 보류하고, 사용자가 `requirement review <project> <R-ID>`로 **보관 문서를 현재 `base`에 대조해 이동 없이 DB 완료 근거만 재확정**할 수 있게 한다.
 
 ## 실행 중 문서 변경, 취소·철회와 복구
@@ -218,6 +220,13 @@ daily_summary_time =
 
 ## 공통 실행 엔진, SQLite v4와 운영 체계
 
+### 2-1에서 고정할 공통 계약
+
+- **입력 판정** — [공유 예제](phase-1-docs-and-skills.md#다음-단계와-공유할-검증-예제)의 동일한 문서·병합·보관 근거를 사용한다. `docs/domains/`·`docs/changes/`가 없다는 사실을 확인한 경우만 빈 집합으로 읽는다. 조회 실패나 불완전한 목록으로 취소·철회를 확정하지 않는다.
+- **배정과 보고** — 조율 엔진이 대상·단계·담당 Node·실행 세대·입력 지문과 실행 권한을 정한다. 로컬 호출과 원격 v2 모두 같은 기준으로 결과를 수용한다. 동일 보고는 한 번만 반영하고 이전 세대의 결과로 현재 후보를 게시하거나 완료하지 않는다. 같은 입력으로 두 경로의 다음 상태와 대기 사유를 비교한다.
+- **버전과 갱신** — `application/cluster.py`의 `version(root)`와 `runtime/revision_runtime.py`의 배포 입력을 함께 점검한다. 공용 파서만 수정해도 버전이 바뀌며 격리 사본에서 같은 모듈을 읽어야 한다. `docs/PLANS.md` 의존은 이때 끊고 파일 정리는 2-5에서 마친다. 기존 `HANDOFF_EXIT`는 Master와 원격 Node 갱신도 참조한다. 상수를 제거할 때 두 갱신 경로의 전환 성공·실패 신호를 함께 교체하고, 일반 종료·실패를 갱신으로 처리하지 않는지 확인한다.
+- **후속 단계 경계** — 2단계는 기존 저장소 관측으로도 작동해야 한다. 프로젝트 등록 정보에 Master 로컬 checkout을 요구하지 않는다. 3단계는 호출과 가용 상태를, 4단계는 관측과 작업 공간 준비를 교체한다. 두 단계 모두 배정·완료 규칙은 그대로 사용한다.
+
 ### 단독 실행과 Master·Node 통합
 
 단독 실행의 `Coordinator.run()`과 상시 실행의 `Master.cycle()`이 분기하던 구조를 공통 실행 엔진으로 통합한다. 한 프로세스 안에서도 로컬 Node가 원격 Node와 동일한 배정·결과 판정 계약을 사용한다.
@@ -266,22 +275,24 @@ Git의 변경 문서가 목표·소속·직접 선행 조건의 원본이고, �
 | `requirements` | `(repo, requirement_id)` PK. 문서 경로·버전, 선택적 Spec 버전, 상태(`ACTIVE`/`SATISFIED`/`WITHDRAWN`), 보관 커밋·트리 근거 유지(`WITHDRAWN` 행 삭제 금지) |
 | `requirement_reviews` | 최신 검토 입력·세대, 검토 `base`, 전체 판정(`SATISFIED`/`UNSATISFIED`/`UNRESOLVED`), AC별 근거, 재검토 요청 결과 |
 | `tasks` | `(repo, task_id)` PK, `(repo, requirement_id)` 복합 FK. `depends_on`(`T-ID`·`R-ID`), `complexity`, `risk`, `priority`, `status`, `ready_at`, `branch`, `pr_url`, `block_reason`. `sources`·`draft` 제거 |
-| `task_runs` | 실행 세대, 입력 지문, 후보 SHA·트리 SHA, `verified_base_sha`, 작업 공간, 단계별 연속 실패 횟수·직전 실패 근거, 합산 자동 교정 횟수, 중단·재시도, 수동 예약·비동기 요청 |
+| `task_runs` | 실행 세대, 입력 지문, 후보 SHA·트리 SHA, `verified_base_sha`, `merged_head_sha`, 작업 공간과 생성 당시 상위 경로, 단계별 연속 실패 횟수·직전 실패 근거, 합산 자동 교정 횟수, 중단·재시도, 수동 예약·비동기 요청 |
 | `managed_prs` | 구현 PR 하나당 `task_id` 하나 연결(계획 PR 종류·컬럼·인덱스 제거). 열린 구현 PR 최대 1개, 닫힌 기록 보존 |
 | `task_tombstones` | 취소된 Task의 최소 기록(문서 복원·정리 후에도 ID 재사용 방지) |
-| `agent_calls` | 호출 ID(`invocation_id`) PK. Task 종료 후 Manager 소유의 상세 로그와 임시 자료만 정리한다. 공유 CLI의 대화는 [3단계 세션 정책](phase-3-providers-and-quota.md#세션의-생성재개유실)을 따른다. **소형 행(프로젝트·대상·역할·Node·Provider·모델·토큰·결과·시각)을 SQLite에 유지**해 별도 집계 테이블 없이 `usage` 조회와 중복 제거를 동시에 보장 |
+| `agent_calls` | 호출 ID(`invocation_id`) PK. `provider`는 `codex`·`agy`·`claude`를, `role`은 `worker`·`reviewer`·`final_review`·`verify_init`을 수용한다. Task 종료 후 Manager 소유의 상세 로그와 임시 자료만 정리하고(`completion.py`의 `agent_calls` 행 삭제 제거), 공유 CLI의 대화는 [3단계 세션 정책](phase-3-providers-and-quota.md#세션의-생성재개유실)을 따른다. **소형 행(프로젝트·대상·역할·Node·Provider·모델·토큰·결과·시각)을 SQLite에 유지**해 별도 집계 테이블 없이 `usage` 조회·일일 요약·중복 제거를 동시에 보장 |
 | `verified_commits` | 프로젝트 공통 검증 완료 `base` 커밋 기록(`repo`, `base_sha`, `tree_sha`, `verify_command_fingerprint`, `verified_at`). Task 병합 일치 또는 최종 검토 `base` Verify 통과 시 갱신해 모든 최종 검토가 공유 |
-| 공통 운영 테이블 | `validation_receipts`(대상 ID·단계·입력 구분), `external_jobs`, `notification_outbox`, `projects`, `nodes`, `project_nodes`, `assignments`, `pause_scopes` |
+| 공통 운영 테이블 | `validation_receipts`(대상 ID·단계·입력 구분), `external_jobs`(게시·보관·`verify_init`·3~4단계 Node 유지보수 요청), `notification_outbox`, `projects`(Master 로컬 `path` 비필수, `repo`·`remote_url`·`base_branch` 중심), `nodes`(3단계 모델 탐색·한도 가용 상태·재확인 시각, 4단계 캐시·Worktree 기능과 경로 설정 반영 상태 수용), `project_nodes`(`repo_path`·`worktree_root` nullable 포함), `assignments`, `pause_scopes` |
 
 | 설정 저장 위치 | 관리 대상 |
 |---|---|
-| 설치별 `config/config.ini` | 시작 설정(Master 수신 주소, Node 이름·`worktree_root`·`cache_root`·허용 경로·`max_ai_calls`) + **정적 기본값**(Provider별 모델 별칭, `level1`~`level6`, 기본 Reviewer 모델/effort, `fast_mode`, `verify_timeout_seconds`, `[execution]`의 연속 실패·합산 교정 상한, `[telegram]`의 알림 수준과 요약 시각) |
+| 설치별 `config/config.ini` | 시작 설정(`[loop]` `max_ai_calls`·`verify_timeout_seconds`, `[node]` `name`·`worktree_root`·`cache_root`·`allowed_paths`·`roles`·`providers`) + **정적 기본값**(Provider별 모델 별칭, `level1`~`level6`, 기본 Reviewer 모델/effort, `fast_mode`, `[execution]`의 연속 실패·합산 교정 상한, `[telegram]`의 알림 수준과 요약 시각, 3단계 역할별 AI 호출 시간 제한) |
 | 환경 변수·로컬 인증 저장소 | `LOOP_MASTER_URL`, `LOOP_MASTER_TOKEN`, `LOOP_STATUS_TOKEN`, `LOOP_NODE_TOKEN`, Git·AI CLI 로그인, Telegram 알림 인증 |
-| SQLite v4 | 프로젝트·Node 등록, 프로젝트-Node 허용·선호·경로 연결, `workers`, 사용량 임계점, 프로젝트별 알림 수준 예외, 프로젝트·역할별 실행 예외. Reviewer는 프로젝트별 한 조합을 사용하고 Task별 Provider·모델·effort 예외는 Worker에만 적용 |
+| SQLite v4 | 프로젝트·Node 등록, 프로젝트-Node 허용·선호·경로 연결, `workers`, `verify_timeout_seconds` 예외, 프로젝트별 알림 수준 예외 + 3단계 활성화 대상(사용량 임계점, 프로젝트·역할별 모델/effort·시간 제한 예외, Task별 Worker 예외) |
+
+단독 실행과 Master가 동일한 SQLite v4 스키마를 사용하므로, 기존 `assignments` 테이블 유무로 Master DB를 판별하던 분기를 제거하고 `LOOP_MASTER_URL`과 프로세스 잠금으로 로컬·원격 모드를 구분한다.
 
 ### CLI, `loop-manager` 운영 스킬과 인증
 
-프로젝트 식별자는 `owner/repo`를 사용한다. 운영 스킬(`loop-manager`)은 `product-design`과 독립적으로 설치·사용하며, CLI 호출 시 항상 `--json`을 지정한다. 단독 실행에서는 로컬 CLI, 상시 실행에서는 `LOOP_MASTER_URL` Master API에 연결하며 연결 실패 시 다른 DB나 Master로 자동 전환하지 않는다.
+프로젝트 식별자는 `owner/repo`를 사용한다. 운영 스킬(`skills/loop-manager/SKILL.md`)은 `product-design`과 독립적으로 설치·사용하며, CLI는 사람 친화적 기본 출력과 기계 판독용 `--json` 옵션을 지원한다(운영 스킬은 항상 `--json` 지정). 단독 실행에서는 로컬 CLI, 상시 실행에서는 `LOOP_MASTER_URL` Master API에 연결하며 연결 실패 시 다른 DB나 Master로 자동 전환하지 않는다.
 
 | 명령 | 결과 |
 |---|---|
@@ -297,8 +308,8 @@ Git의 변경 문서가 목표·소속·직접 선행 조건의 원본이고, �
 | `status owner/repo R-012` / `T-034` | 상세 판정·AC별 근거·단계·차단 사유·문서·PR·선행/후속 영향·최근 요청 결과(완료·취소·철회 포함) |
 | `requirement review owner/repo R-012` | 활성 Requirement 최종 검토 또는 근거 유실된 보관 Requirement 재확인 요청 |
 | `project show/set`, `project node add/remove`, `add`, `remove` | 프로젝트·Node 연결 및 실행 설정 관리 |
-| `verify init owner/repo [--node build]` | 기존 검증 절차 탐색, 누락된 Verify 파일 생성, 실제 검증 후 설정 전용 PR 요청 |
-| `models [--node <name>] [--provider <p>] [--refresh]` | Node별 로그인 상태·지원 모델·effort 조회 및 즉시 재확인(`--refresh`) |
+| `verify init owner/repo [--node build]` | 기존 검증 절차 탐색, 누락된 Verify 파일 생성, 실제 검증 후 설정 전용 PR 요청(2단계는 결정론적 생성, 3단계에서 AI 분석 폴백 연결) |
+| `models [--node <name>] [--provider <p>] [--refresh]` | *(3단계 활성화)* Node별 로그인 상태·지원 모델·effort 조회 및 즉시 재확인(`--refresh`) |
 | `nodes [register/pause/resume/drain/remove]`, `assign` | Node 등록·제어 및 Task 담당 고정 |
 | `logs`, `usage`, `pause`, `resume`, `manual start/complete`, `unblock` | 기존 운영 제어 유지 |
 | `backup <파일>`, `restore <파일> --confirmed-stopped` | 운영 DB가 있는 호스트에서 백업 파일 생성과 새 상태 경로로의 복원 |
@@ -363,8 +374,8 @@ Node의 Verify 슬롯은 Task와 최종 검토가 공유한다. 슬롯 대기와
 사용자가 `verify init owner/repo [--node build]`를 요청하면 검증 파일을 준비한다. 등록만으로 파일을 생성하지 않는다. 단독 실행은 로컬 Node에서 처리하고, 상시 실행은 관리 권한으로 Master에 요청한다. Node를 생략하면 프로젝트의 허용·선호 조건에 맞춰 하나를 선택한다. 지정한 Node가 오프라인이면 그 Node를 기다린다.
 
 1. Master는 고정한 `base` 커밋과 요청 ID를 기록하고 기존 Pull·결과 보고 경로로 초기화 작업을 전달한다. 원격 셸 명령이나 임의 파일 경로를 받지 않는다. Task가 없어도 요청할 수 있으며 담당 Task의 인계나 완료로 처리하지 않는다.
-2. Node는 전용 작업 공간에서 기존 Verify 정의, CI 설정과 빌드·테스트 명령을 확인한다. 유효한 정의가 있으면 변경 없이 종료한다. 잘못된 설정이나 일부 OS만 지원하는 기존 설정은 그대로 두고 부족한 항목을 알린다. 기존 문서 초기화 스크립트를 호출하지 않는다.
-3. 기존 통합 검증 명령이 명확하면 AI 호출 없이 이를 호출하는 최소한의 `scripts/verify.json` v2를 생성한다. 복잡한 CI나 모노레포 등 분석이 필요할 때만 기존 Worker 실행기를 초기화 전용 권한으로 호출한다. 일반 Worker와 같은 AI 슬롯·사용량 정책을 적용한다. 여러 단계가 필요하면 대상 OS의 `scripts/verify.sh` 또는 `scripts/verify.ps1`에 절차를 담는다. 새 검증 파일만 만들고 제품 코드·문서·CI·빌드 설정·기존 테스트는 건드리지 않는다. 필수 검사 범위가 불분명하면 발견한 후보와 차이를 제시해 선택을 요청한다. 실행할 검사가 없을 때 성공만 반환하는 파일을 만들지 않는다.
+2. Node는 전용 작업 공간에서 기존 Verify 정의, CI 설정과 빌드·테스트 명령을 확인한다. 유효한 정의가 있으면 변경 없이 종료한다. 잘못된 설정이나 일부 OS만 지원하는 기존 설정은 그대로 두고 부족한 항목을 알린다.
+3. 기존 통합 검증 명령이 명확하면 AI 호출 없이 이를 호출하는 최소한의 `scripts/verify.json` v2를 생성한다. 복잡한 CI나 모노레포 등 분석이 필요하면 2단계에서는 발견한 후보와 판단이 필요한 이유를 반환하고 생성·게시를 보류한다. [3단계](phase-3-providers-and-quota.md#ai-호출-시간-제한)부터 이 경우에만 기존 Worker 실행기를 초기화 전용 권한으로 호출한다. 일반 Worker와 같은 AI 슬롯·사용량 정책을 적용한다. 여러 단계가 필요하면 대상 OS의 `scripts/verify.sh` 또는 `scripts/verify.ps1`에 절차를 담는다. 새 검증 파일만 만들고 제품 코드·문서·CI·빌드 설정·기존 테스트는 건드리지 않는다. 필수 검사 범위가 불분명하면 발견한 후보와 차이를 제시해 선택을 요청한다. 실행할 검사가 없을 때 성공만 반환하는 파일을 만들지 않는다.
 4. Node는 **Verify 실행 직전에 변경 파일 범위를 검사**해 새 검증 파일(`scripts/verify.*`) 외 다른 파일이 수정되지 않았음을 확인한 뒤, 기존 Verify 슬롯과 제한으로 실제 실행한다. 범위 밖 수정이나 실행 실패가 있으면 진단과 초안을 보존하고 게시를 보류한다. 결과에 생성 파일, 실행 명령, 확인한 OS, 성공·실패와 미검증 범위를 남기며 다른 OS의 성공을 추정하지 않는다.
 5. 성공하면 Node가 요청별 브랜치(`loop-manager/verify-init/<요청ID>`)에 게시하고 Manager가 설정 전용 PR을 연다(이전 병합·종료된 `verify-init` 브랜치와의 충돌 방지). 사용자가 병합하고 원격 `base`에 반영된 설정을 Node가 확인하면 해당 환경에서 대기한 작업을 재평가한다. 최초 실행 결과로 Task 검증을 대체하지 않는다.
 
@@ -388,31 +399,34 @@ Manager는 필수 Verify 실행 전에 원격 `base`와 후보의 **필수 Verif
 
 ## 완료 체크리스트
 
-아래 다섯 단위를 순서대로 검증한다. 2단계 전체가 1단계와 함께 배포되는 전환 단위다.
+아래 다섯 단위를 순서대로 구현·검증한다. 2-1에서 공통 조율 엔진 + 프로세스 내 로컬 Node 호출 계약을 먼저 고정해 2-2~2-3이 처음부터 공통 엔진 위에서 동작하도록 한다. 완료 후 3단계로 이어 간다.
 
-### 2-1. 문서 판정과 저장·통신 계약
+### 2-1. 문서 판정, 신규 저장·통신 계약과 공통 엔진 골격
 
-- [ ] 1단계와 같은 예제에서 파싱·ID·의존성 판정이 일치하고 Git 원문으로 의존 관계 캐시를 재구성할 수 있다.
-- [ ] 구현 PR 관측·피드백·사용량 처리를 계획 PR 코드에서 분리했다. 중앙 계정 관리와 `account_limits` 의존을 제거하고 기존 Provider가 Node 로그인으로 동작한다.
-- [ ] SQLite v4·프로토콜 v2가 Provider 가용 상태·재확인 시각, 호출별 사용량·알림 이력, PR과 보관 복구 근거, 작업 공간 경로와 병합 HEAD를 수용한다. 호환되지 않는 DB·Node·설정은 원본을 보존하고 조치를 안내한다.
+- [ ] 1단계와 같은 예제에서 파싱·ID·의존성 판정이 일치하고 `skills/product-design/scripts/`를 직접 공유한다(`version(root)`·`revision_runtime`에 포함, 실행 버전 계산과 격리 사본에서 `docs/PLANS.md` 의존 제거). Git 원문으로 의존 관계 캐시를 재구성할 수 있다.
+- [ ] 구현 PR 관측·피드백·사용량 처리를 계획 PR 코드에서 분리했다. 중앙 계정 관리(`[accounts]`·`account_limits`)와 `launcher.py` 단독 자가 부트스트랩을 제거했다.
+- [ ] 신규 SQLite v4(`projects` 로컬 `path` 비필수, `project_nodes`·`task_runs`·`agent_calls`·`nodes`의 3·4단계 확장 필드 포함)와 프로토콜 v2를 구축하고, 단독·Master DB 구분을 `assignments` 테이블 유무가 아닌 `LOOP_MASTER_URL`·잠금 기준으로 전환했다. 호환되지 않는 구 DB와 폐기된 설정 키(`[loop] mode`, `max_workers`, `[accounts]`, `[*.roles] planner`, `[owner/repo]` INI 섹션)는 원본을 보존하고 조치를 안내한다.
+- [ ] [공통 계약](#2-1에서-고정할-공통-계약)에 따라 로컬 Node와 v2의 동일·중복·이전 세대 보고를 대조했다. 공용 파서만 변경해도 실행 버전이 달라지고 `HANDOFF_EXIT` 제거 뒤에도 Master 갱신과 원격 Node 동기화가 유지된다.
 
 ### 2-2. 단독 실행과 구현 PR
 
-- [ ] 단독 실행에서 Task 배정, Worker 구현·제품 문서 갱신, 최초 후보 재점검, Verify, Reviewer, 구현 PR 생성까지 연결했다. 수동 제출도 필수 Verify와 리뷰를 통과해야 한다.
-- [ ] 문서 편집 권한, 검토 자료 제공, 변경 없는 교정 중단, 단계별 실패·합산 교정 상한, 차단·재개와 PR 피드백 중복 처리를 확인했다.
+- [ ] 공통 엔진 기반 단독 실행에서 Task 배정, 우선순위 상속(`CANCELLED`·`BLOCKED` 후속 제외), Worker 구현·제품 문서 갱신, 최초 후보 재점검, Verify, Reviewer, 구현 PR 생성까지 연결했다. 수동 제출(`manual start` 예약·브랜치 반환 → `manual complete`)도 필수 Verify와 리뷰를 통과해야 한다.
+- [ ] `docs/changes/**` 편집 차단, Domain 구조 변경 제한, `PRODUCT.md`/`ARCHITECTURE.md` 변경 시 `PR_OPEN` 경량 재확인 및 무관한 Domain 변경 비영향, Worker의 `scripts/verify.*` 무단 수정 차단(`USER_DECISION`)을 확인했다.
+- [ ] 검토 자료 제공, 변경 없는 교정 중단, 단계별 실패·합산 교정 상한, 차단·재개와 PR 피드백 중복 처리를 확인했다.
 
 ### 2-3. 병합과 Requirement 완료
 
-- [ ] 구현 PR 병합으로 T-ID가 충족되고 최종 검토 통과와 원격 보관 관측 후에만 R-ID가 충족된다. AC 누락·판정 모순·근거 유실을 구분한다.
-- [ ] 공통 Verify 근거 재사용·동시 검증 합류, 검증 입력 변경에 따른 무효화, 실행 중 문서 변경·취소·철회·PR 닫기와 보관 게시 실패 후 복구를 확인했다.
+- [ ] 구현 PR 병합으로 T-ID가 충족되고 최종 검토 통과와 원격 보관 관측 후에만 R-ID가 충족된다. AC 누락·판정 모순·근거 유실을 구분한다. `agent_calls` 소형 행은 종료 후에도 유지한다.
+- [ ] 공통 Verify 근거(`verified_commits`) 재사용·동시 검증 합류, 검증 입력 변경에 따른 무효화, 실행 중 문서 변경·취소·철회·PR 닫기와 보관 게시 실패 후 복구를 확인했다.
 
 ### 2-4. 분산 실행과 복구
 
-- [ ] 단독 실행·Master 로컬 Node·원격 Node의 배정과 판정이 같고 Master만 수신 포트를 연다. 소유권과 프로젝트·Node별 동시 실행 한도를 지킨다.
-- [ ] 연결 단절·재시작·중복 보고에서 담당과 작업물이 보존된다. 자동 인계 없이 복구하고 명시적 인계 시 중복 실행·게시를 방지한다.
+- [ ] 단독 실행·`master --local` 로컬 Node·원격 Node의 배정과 판정이 같고 Master는 기본 조율 전용(`--no-local` 제거)이며 Master만 수신 포트를 연다. `LOOP_STATUS_TOKEN`(전체 읽기 전용)·`LOOP_MASTER_TOKEN`(관리)·`LOOP_NODE_TOKEN`과 `nodes register` 관리 터미널 제한을 지킨다.
+- [ ] 단일 소유권과 프로젝트·Node별 동시 실행 한도를 지킨다. 연결 단절·재시작·중복 보고에서 담당과 작업물이 보존되며 자동 인계 없이 복구하고 명시적 인계 시 중복 실행·게시를 방지한다.
 
-### 2-5. 운영과 통합 배포
+### 2-5. 운영과 구 경로 정리
 
-- [ ] 프로젝트·Node 등록, 로컬·원격 CLI와 운영 스킬, `verify init`, Telegram 수준·묶음·일일 요약, 자동 업데이트, 수동 DB 백업·복원을 확인했다.
-- [ ] Planner, 계획 PR, 기존 `docs/requirements/`·`docs/plans/` 및 G-ID 실행 경로와 폐기된 설정·별칭·테스트·Fixture를 정리했다. 새 역할별 지침과 제품·운영 문서가 실행 계약과 일치한다.
-- [ ] 1단계 체크리스트를 완료하고 새 스킬로 작성한 변경 문서를 새 런타임에서 구현 PR부터 최종 검토·보관까지 검증했다. [공통 완료 기준](../DOCUMENT_WORKFLOW.proposal.md#공통-완료-기준)을 충족해 1·2단계를 함께 배포할 수 있다.
+- [ ] 프로젝트·Node 등록, 로컬·원격 CLI(`--json` 포함)와 `skills/loop-manager/SKILL.md` 운영 스킬, 결정론적 `verify init`, Telegram 수준·묶음·일일 요약, `master --update-branch` 자동 업데이트, 수동 DB 백업·복원(토큰·실행 권한 무효화, 담당 이력 보존)을 확인했다.
+- [ ] Planner, 계획 PR, 기존 `docs/requirements/`·`docs/plans/` 및 G-ID 실행 경로, `scripts/copy-project-files.{sh,ps1}`, `docs/PLANS.md`, `docs/AGENTS.planner.md`, `docs/EXECUTION_ENVIRONMENTS.proposal.md`와 폐기된 설정·별칭·테스트·Fixture를 정리했다.
+- [ ] `verify init`을 명확한 명령·판단 필요·기존 설정으로 나눠 검증했다. 명확한 경우에만 새 파일을 만들고 실제 검증 성공 후 전용 PR을 요청하며 어느 경우에도 AI를 호출하지 않는다.
+- [ ] 1단계 스킬로 작성한 변경 문서를 새 런타임에서 구현 PR부터 최종 검토·보관까지 E2E 검증하고 [공통 완료 기준](../DOCUMENT_WORKFLOW.proposal.md#공통-완료-기준)의 회귀를 통과했다.
