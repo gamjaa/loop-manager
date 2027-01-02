@@ -83,9 +83,9 @@ Windows는 Python 3.13 이상과 PowerShell 7을 사용한다. Agent는 Provider
 
 ## Domain 문서 운영
 
-기존 프로젝트에 `docs/design/`이 없어도 된다. 초기화 도구는 새 프로젝트에 빈 폴더를 준비한다. 독립적으로 관리할 기능이 생기면 `docs/design/<기능>.md`를 추가한다. `docs/DESIGN.template.md`가 있으면 우선하고 없으면 설치한 스킬의 `templates/DESIGN.template.md`를 사용한다. 기존 문서를 일괄 이동하지 않는다.
+현재 Manager는 원격 base의 `docs/design/<기능>.md`를 읽는다. 기존 프로젝트에 이 디렉터리가 없어도 된다. 초기화 도구는 새 프로젝트에 빈 폴더를 준비한다. 기존 문서를 일괄 이동하지 않는다.
 
-로컬 목록은 프로젝트 루트에서 `python "<skill-dir>/scripts/read_designs.py"`로 확인한다. `<skill-dir>`은 설치한 `product-design` 폴더의 절대 경로다. Git에 추가하기 전의 문서도 표시되며, 읽기 오류가 나면 일반 파일 여부·접근 권한·UTF-8 인코딩을 확인한다. 자동 실행에는 원격 base에 반영한 파일만 확정 설계로 적용된다. 설계 변경이 필요한 경우 별도 검토 후 base에 반영한다.
+[1단계 스킬](../skills/product-design/SKILL.md)을 단독 검증할 때는 `docs/domains/<기능>.md`를 사용한다. `docs/DOMAIN.template.md`가 있으면 우선하고 없으면 스킬의 `templates/DOMAIN.template.md`를 사용한다. 프로젝트 루트에서 `python "<skill-dir>/scripts/documents.py" list`로 미추적 문서까지 확인한다. `<skill-dir>`은 이 버전의 `product-design` 폴더 절대 경로다. 읽기 오류가 나면 일반 파일 여부·접근 권한·UTF-8 인코딩을 확인한다.
 
 ## 설정
 

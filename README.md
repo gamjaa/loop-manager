@@ -39,6 +39,8 @@ Copy-Item config/config.ini.example config/config.ini
 
 ## 명세 스킬 설치
 
+> 이 브랜치의 [1단계 스킬](skills/product-design/SKILL.md)은 `docs/domains/`와 `docs/changes/`를 사용한다. 위 표는 현재 Manager의 지원 경로다. 새 문서 형식의 자동 실행은 [2단계](docs/proposals/phase-2-execution-engine-and-workflow.md)에서 연결한다.
+
 `product-design`으로 직접 명세를 작성·검토할 때는 사용하는 Agent에 맞춰 사용자 계정에 한 번 설치한다. 저장소의 `skills/product-design/SKILL.md`는 `gh skill`이 기본으로 탐색하는 배포 원본이다. Loop Manager는 선택한 runtime에서 품질 기준을 직접 읽으므로 자동 실행 서버에는 전역 설치가 필요 없다.
 
 ```sh

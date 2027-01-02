@@ -3,129 +3,13 @@
 from __future__ import annotations
 
 import re
-import stat
-from pathlib import Path
+from collections import defaultdict
+from graphlib import TopologicalSorter, CycleError
+from itertools import chain
 
 
-_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*\Z")
-_REQUIREMENT_ID = re.compile(r"R-([0-9]{3,})\Z")
-_REQUIREMENT_HEADING = re.compile(r"# \[(R-[0-9]{3,})\] (.+)")
-
-
-class RequirementIdError(ValueError):
-    """A Requirement document cannot provide an unambiguous source ID."""
-
-
-def _valid_requirement_id(value: object) -> str:
-    if not isinstance(value, str):
-        raise RequirementIdError("Requirement id가 없습니다")
-    match = _REQUIREMENT_ID.fullmatch(value)
-    if match is None or int(match.group(1)) == 0:
-        raise RequirementIdError(f"유효하지 않은 Requirement id입니다: {value}")
-    return value
-
-
-def parse_frontmatter(text: str) -> dict[str, object] | None:
-    """Parse fixed key/value and indented-list frontmatter, if present."""
-
-    lines = text.replace("\r\n", "\n").splitlines()
-    if not lines:
-        return None
-    if lines[0] != "---":
-        if lines[0].startswith("---"):
-            raise RuntimeError("frontmatter 시작 구분자가 유효하지 않습니다.")
-        return None
-    try:
-        end = lines.index("---", 1)
-    except ValueError as error:
-        raise RuntimeError("frontmatter 종료 구분자가 없습니다.") from error
-
-    values: dict[str, object] = {}
-    current_list: str | None = None
-    for line in lines[1:end]:
-        if line.startswith("  - "):
-            if current_list is None:
-                raise RuntimeError(f"유효하지 않은 frontmatter 줄입니다: {line}")
-            value = values[current_list]
-            assert isinstance(value, list)
-            value.append(line[4:].strip())
-            continue
-        if ":" not in line:
-            raise RuntimeError(f"유효하지 않은 frontmatter 줄입니다: {line}")
-        key, value = (part.strip() for part in line.split(":", 1))
-        if not _KEY.fullmatch(key):
-            raise RuntimeError(f"유효하지 않은 frontmatter key입니다: {key}")
-        if key in values:
-            raise RuntimeError(f"중복 frontmatter key입니다: {key}")
-        if value == "":
-            values[key] = []
-            current_list = key
-        elif value == "[]":
-            values[key] = []
-            current_list = None
-        else:
-            values[key] = value
-            current_list = None
-    return values
-
-
-def requirement_identity(text: str) -> tuple[str, str]:
-    """Return a Requirement ID and title using frontmatter or its first heading."""
-    text = text.removeprefix("\ufeff")
-    try:
-        frontmatter = parse_frontmatter(text)
-    except RuntimeError as error:
-        raise RequirementIdError(str(error)) from error
-    if frontmatter is not None:
-        requirement_id = _valid_requirement_id(frontmatter.get("id"))
-        title = frontmatter.get("title")
-        if not isinstance(title, str) or not title.strip():
-            raise RequirementIdError("Requirement title이 없습니다")
-        return requirement_id, title
-
-    for line in text.splitlines():
-        if line.startswith("# "):
-            match = _REQUIREMENT_HEADING.fullmatch(line)
-            if match is None or not match.group(2).strip():
-                raise RequirementIdError("첫 제목은 `# [R-000] 제목` 형식이어야 합니다")
-            return _valid_requirement_id(match.group(1)), match.group(2).strip()
-    raise RequirementIdError("Requirement 첫 제목을 찾을 수 없습니다")
-
-
-def markdown_files(directory: Path, *, required: bool, kind: str = "Requirement") -> tuple[Path, ...]:
-    try:
-        mode = directory.lstat().st_mode
-    except FileNotFoundError as error:
-        if not required:
-            return ()
-        raise RequirementIdError(f"활성 Requirement 디렉터리가 없습니다: {directory}") from error
-    except OSError as error:
-        raise RequirementIdError(f"{kind} 디렉터리를 확인할 수 없습니다: {directory} ({error})") from error
-    if not stat.S_ISDIR(mode):
-        raise RequirementIdError(f"{kind} 경로가 디렉터리가 아닙니다: {directory}")
-
-    try:
-        candidates = sorted(
-            (path for path in directory.iterdir() if path.suffix == ".md"),
-            key=lambda path: path.name,
-        )
-    except OSError as error:
-        raise RequirementIdError(f"{kind} 디렉터리를 읽을 수 없습니다: {directory} ({error})") from error
-
-    files: list[Path] = []
-    for path in candidates:
-        try:
-            mode = path.lstat().st_mode
-        except OSError as error:
-            raise RequirementIdError(f"{kind} 파일을 확인할 수 없습니다: {path} ({error})") from error
-        if not stat.S_ISREG(mode):
-            raise RequirementIdError(f"{kind} 경로가 일반 파일이 아닙니다: {path}")
-        files.append(path)
-    return tuple(files)
-
-
-def document_headings(lines: list[str]):
-    """Yield zero-based positions, levels and titles outside fences and comments."""
+def prose_lines(lines):
+    """Keep original line positions while skipping fenced examples and comments."""
     fence = None
     comment = False
     for index, line in enumerate(lines):
@@ -141,24 +25,271 @@ def document_headings(lines: list[str]):
         if marker and (marker[1][0] != "`" or "`" not in marker[2]):
             fence = marker[1]
             continue
+        yield index, line
+
+
+def document_headings(lines):
+    for index, line in prose_lines(lines):
         heading = re.match(r"^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$", line)
         if heading:
             title = re.sub(r"[ \t]+#+[ \t]*$", "", heading[2] or "").strip()
             yield index, len(heading[1]), title
 
 
-def document_overview(text: str) -> tuple[str, str | None]:
-    """Find the title and the first Summary in one pass over Markdown headings."""
-    lines = text.removeprefix("\ufeff").splitlines()
-    title = ""
-    start = None
-    for index, level, name in document_headings(lines):
-        if level == 1 and not title:
-            title = name
-        if level <= 2 and start is not None:
-            return title, "\n".join(lines[start:index]).strip() or None
-        if level == 2 and name == "Summary":
-            start = index + 1
-    if start is None:
-        return title, None
-    return title, "\n".join(lines[start:]).strip() or None
+ID = r"[RT]-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})"
+AC = re.compile(r"(?<![A-Za-z0-9_-])AC-[0-9]+(?![A-Za-z0-9_-])")
+REQUIRED = {
+    "PRODUCT": ("Summary",), "ARCHITECTURE": ("Summary",), "DOMAIN": ("Summary",),
+    "REQUIREMENT": ("Summary", "Background", "Requirements", "Acceptance Criteria"),
+    "SPEC": ("Summary", "Key Decisions", "Detailed Behavior"),
+    "TASK": ("Objective", "Acceptance Criteria", "Implementation", "Validation"),
+}
+LEVELS = {"complexity": {"low", "medium", "high"},
+          "risk": {"low", "medium", "high", "critical"},
+          "priority": {"low", "normal", "high", "critical"}}
+
+
+def identity(name, prefix):
+    match = re.fullmatch(rf"\[({ID})\] (\S(?:.*\S)?)", name)
+    if not match or match[1][0] != prefix:
+        raise ValueError(f"invalid {prefix} name: {name}")
+    return match.groups()
+
+
+def location(path):
+    """Return kind, owner, document ID and expected heading for a repo path."""
+    if path in ("docs/PRODUCT.md", "docs/ARCHITECTURE.md"):
+        return path[5:-3], None, None, None
+    if re.fullmatch(r"docs/domains/[^/]+\.md", path):
+        return "DOMAIN", None, None, None
+    match = re.fullmatch(r"docs/changes/(?:archive/)?([^/]+)/(requirement\.md|spec\.md|tasks/([^/]+)\.md)", path)
+    if not match or ".." in path.split("/"):
+        raise ValueError(f"invalid path: {path}")
+    owner, _ = identity(match[1], "R")
+    if match[3]:
+        return "TASK", owner, identity(match[3], "T")[0], match[3]
+    if match[2] == "spec.md":
+        return "SPEC", owner, None, None
+    return "REQUIREMENT", owner, owner, match[1]
+
+
+def task_fields(text):
+    lines = text.splitlines()
+    if not lines or lines[0] != "---" or "---" not in lines[1:]:
+        raise ValueError("missing Task frontmatter")
+    fields = {}
+    i = 1
+    while lines[i] != "---":
+        key, sep, value = lines[i].partition(":")
+        i += 1
+        if not sep or key in fields:
+            raise ValueError(f"invalid or duplicate field: {key}")
+        value = value.strip()
+        if key == "depends_on":
+            deps = []
+            if value != "[]":
+                while lines[i].startswith("  - "):
+                    dep = lines[i][4:].strip()
+                    if not re.fullmatch(ID, dep) or dep in deps:
+                        raise ValueError(f"invalid or duplicate dependency: {dep}")
+                    deps.append(dep)
+                    i += 1
+                if value or not deps:
+                    raise ValueError("expected indented depends_on list or []")
+            fields[key] = deps
+        elif value in LEVELS.get(key, ()):
+            fields[key] = value
+        else:
+            raise ValueError(f"invalid {key}")
+    if len(fields) != 4:
+        raise ValueError("expected depends_on, complexity, risk, priority")
+    return fields
+
+
+def parse_document(path, text, *, strict=True):
+    kind, owner, key, expected = location(path)
+    text = text.removeprefix("\ufeff")
+    lines = re.sub(r"<!--.*?-->", "", text, flags=re.S).splitlines()
+    headings = [(i, level, name) for i, level, name in document_headings(lines) if level <= 2]
+    title = next((name for _, level, name in headings if level == 1), "")
+    if expected and title != expected:
+        raise ValueError(f"expected # {expected}")
+    result = dict(kind=kind, path=path, owner=owner, id=key, title=title,
+                  archived=path.startswith("docs/changes/archive/"))
+    sections = {}
+    for (start, level, name), (end, _, _) in zip(headings, headings[1:] + [(len(lines), 0, "")]):
+        if level == 2:
+            if name in sections and name in REQUIRED[kind]:
+                raise ValueError(f"duplicate {name}")
+            sections[name] = "\n".join(lines[start+1:end]).strip()
+    if strict:
+        if not title or headings[0][1] != 1 or sum(h[1] == 1 for h in headings) != 1:
+            raise ValueError("expected one title")
+        for name in REQUIRED[kind]:
+            if not sections.get(name):
+                raise ValueError(f"missing {name}")
+    if kind == "TASK":
+        result.update(task_fields(text))
+        if strict:
+            for name in ("Progress", "Decision Log"):
+                if name in sections:
+                    raise ValueError(f"unexpected Task section: {name}")
+        result["objective"] = re.split(r"\n\s*\n", sections.get("Objective", ""))[0]
+    else:
+        result["summary"] = sections.get("Summary", "")
+    if strict and kind in ("REQUIREMENT", "TASK"):
+        ids = []
+        for _, line in prose_lines(sections["Acceptance Criteria"].splitlines()):
+            refs = AC.findall(line)
+            if re.match(r"^(?:[-*+]|\d+[.)])\s", line) and not refs:
+                raise ValueError(f"missing AC: {line}")
+            ids.extend(refs)
+        if not ids or any(not re.fullmatch(r"AC-(?:0[1-9]|[1-9][0-9]+)", item) for item in ids):
+            raise ValueError("invalid AC")
+        if kind == "REQUIREMENT" and len(set(ids)) != len(ids):
+            raise ValueError("duplicate AC")
+        result["ac"] = ids
+    return result
+
+
+def catalog(files, *, strict=True):
+    """Parse a snapshot supplied by a filesystem or remote reader."""
+    docs = {}
+    for path, text in sorted(files.items()):
+        try:
+            doc = parse_document(path, text, strict=strict)
+        except ValueError as exc:
+            raise ValueError(f"{path}: {exc}") from exc
+        key = doc["id"] or path
+        if key in docs:
+            raise ValueError(f"duplicate {key}: {docs[key]['path']}, {path}")
+        docs[key] = doc
+    for doc in docs.values():
+        if doc["kind"] in ("SPEC", "TASK"):
+            folder = doc["path"].rsplit("/", 2 if doc["kind"] == "TASK" else 1)[0]
+            if docs.get(doc["owner"], {}).get("path") != folder + "/requirement.md":
+                raise ValueError(f"missing requirement: {doc['path']}")
+    return docs
+
+
+def path_ids(paths):
+    """Include owners even when only a Task or Spec remains."""
+    for path in paths:
+        if not path.startswith("docs/changes/") or not path.endswith(".md"):
+            continue
+        _, owner, key, _ = location(path)
+        yield owner, owner
+        if key and key != owner:
+            yield key, owner
+
+
+def candidates(paths, history):
+    # Colliding local IDs still need a replacement candidate.
+    highest = {"R": 0, "T": 0}
+    for key, _ in path_ids(chain(paths, history)):
+        highest[key[0]] = max(highest[key[0]], int(key[2:]))
+    return {kind: f"{kind}-{number + 1:03d}" for kind, number in highest.items()}
+
+
+def check_history(paths, history, base, new=()):
+    past = {}
+    for key, owner in path_ids(history):
+        if past.setdefault(key, owner) != owner:
+            raise ValueError(f"{key}: changed owner")
+    current = dict(path_ids(base))
+    local = dict(path_ids(paths))
+    errors = []
+    for key in new:
+        if key not in local:
+            errors.append(f"{key}: missing new document")
+        elif key in current:
+            errors.append(f"{key}: base collision")
+    for key, owner in local.items():
+        if key in past and key not in current:
+            errors.append(f"{key}: retired ID")
+        elif key in past and past[key] != owner:
+            errors.append(f"{key}: changed owner")
+    return errors
+
+
+def dependency_graph(docs, completed=(), cancelled=()):
+    """Edges point from waiter to prerequisite. Completion needs external evidence."""
+    done, removed = set(completed), set(cancelled)
+    if done & removed:
+        raise ValueError("contradictory evidence")
+    inactive = done | removed
+    graph = {k: [] for k, d in docs.items() if d["id"] and k not in inactive}
+    errors = []
+    for key, doc in docs.items():
+        if doc["kind"] != "TASK" or key not in graph:
+            continue
+        owner = doc["owner"]
+        if owner in graph:
+            graph[owner].append(key)
+        for dep in doc["depends_on"]:
+            if dep in (key, owner):
+                errors.append(f"{key}: self dependency {dep}")
+            elif dep in removed:
+                errors.append(f"{key}: cancelled {dep}")
+            elif dep not in done and dep not in graph:
+                errors.append(f"{key}: missing {dep}")
+            if dep not in done:
+                graph[key].append(dep)
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as exc:
+        cycle = exc.args[1][::-1][:-1]
+        start = min(range(len(cycle)), key=lambda i: (cycle[i][0] != "T", cycle[i]))
+        errors.append(" → ".join(cycle[start:] + cycle[:start+1]))
+    return graph, errors
+
+
+def coverage(docs, satisfied=(), cancelled=()):
+    """satisfied contains (R-ID, AC-ID) pairs with independently checked evidence."""
+    covered = set(satisfied)
+    errors = []
+    for key, doc in docs.items():
+        if doc["kind"] != "TASK" or doc["archived"] or key in cancelled:
+            continue
+        owner = doc["owner"]
+        for ac in doc["ac"]:
+            if ac not in docs[owner]["ac"]:
+                errors.append(f"{key}: unknown {owner}/{ac}")
+            covered.add((owner, ac))
+    gaps = [f"{key}/{ac}" for key, doc in docs.items()
+            if doc["kind"] == "REQUIREMENT" and not doc["archived"] and key not in cancelled
+            for ac in doc["ac"] if (key, ac) not in covered]
+    return gaps, errors
+
+
+def reachable(graph, roots):
+    seen = set(roots)
+    todo = list(seen)
+    while todo:
+        for key in graph.get(todo.pop(), ()):
+            if key not in seen:
+                seen.add(key)
+                todo.append(key)
+    return seen - set(roots)
+
+
+def impact(docs, key, completed=(), cancelled=()):
+    graph, _ = dependency_graph(docs, completed, cancelled)
+    if key not in docs and key not in completed and key not in cancelled:
+        raise ValueError(f"unknown {key}")
+    reverse = defaultdict(set)
+    for waiter, deps in graph.items():
+        for dep in deps:
+            reverse[dep].add(waiter)
+    members = {k for k, d in docs.items() if d["kind"] == "TASK" and d["owner"] == key}
+    targets = members | {key}
+    downstream = reachable(reverse, targets)
+    direct = {k for t in targets for k in reverse[t]} - targets
+    satisfied = targets.intersection(completed)
+    unaffected = {k for k in graph if satisfied.intersection(docs[k].get("depends_on", []))}
+    return dict(depends_on=docs.get(key, {}).get("depends_on", []),
+                prerequisites=sorted(reachable(graph, {key})),
+                members=sorted(members),
+                direct=sorted(k for k in direct if k.startswith("T-")),
+                indirect=sorted(k for k in downstream - direct if k.startswith("T-")),
+                unaffected=sorted(unaffected - downstream - targets))
