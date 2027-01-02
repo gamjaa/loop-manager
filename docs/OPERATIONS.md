@@ -2,11 +2,19 @@
 
 ## 전환 환경 준비
 
-2-1은 개발 검증용이다. 기존 DB·설정·작업물은 보존하고 [설정 예제](../config/config.ini.example)를 별도 파일로 복사한다. `[loop] max_ai_calls`는 1~128이고 `verify_timeout_seconds`는 양수다. `mode`·`max_workers`·`[accounts]`·Planner 역할·프로젝트별 INI 절·`[node:이름]`을 사용하면 시작 시 파일과 수정 방법을 안내한다.
+2-2 단독 실행은 개발 검증용이다. 등록 프로젝트의 원격 브랜치와 PR에 실제로 쓸 수 있다. 기존 DB·설정·작업물은 보존하고 [설정 예제](../config/config.ini.example)를 별도 파일로 복사한다. `[loop] max_ai_calls`는 1~128이고 `verify_timeout_seconds`는 양수다. `mode`·`max_workers`·`[accounts]`·Planner 역할·프로젝트별 INI 절·`[node:이름]`을 사용하면 시작 시 파일과 수정 방법을 안내한다.
 
 새 `--state-dir`에서 `init`으로 SQLite v4를 준비한다. 이전 DB는 이관하지 않는다. `add https://github.com/owner/repo.git --base main`으로 프로젝트를 등록하면 Master의 로컬 checkout 경로가 필요 없다. 관측용 Git mirror는 사용한다. 단독 실행과 Master는 같은 상태 경로에서 동시에 실행할 수 없다. 관리 CLI는 `LOOP_MASTER_URL`이 있으면 원격 API를 사용한다.
 
-실제 단계 실행기를 연결하기 전까지 기본 Node는 역할을 광고하지 않는다. [검증 범위와 다음 단계](proposals/phase-2-execution-engine-and-workflow.md#완료-체크리스트)를 확인한다.
+### 단독 실행과 수동 제출
+
+등록 프로젝트에서 `run [project ...]`은 배정 가능한 Task를 처리하고 대기 사유를 출력한다. 상시 실행의 Node는 아직 실제 역할을 광고하지 않는다.
+
+- `manual start owner/repo T-007`은 관측된 실행 가능 Task를 예약하고 `loop-manager/T-007` 브랜치명만 반환한다. 사용자가 직접 해당 브랜치에 Push하고 `manual complete owner/repo T-007`을 접수하면 다음 관측 후 필수 Verify와 리뷰를 진행한다.
+- `[execution]`의 기본 한도는 Verify 연속 실패 3회, 리뷰 연속 실패 3회, 합산 교정 5회다. 같은 입력과 실패의 반복 또는 변경 없는 교정은 먼저 중단한다. `status`에서 차단 사유와 횟수, 보존 경로를 확인한다.
+- 원인을 해결한 후 `unblock owner/repo T-007`로 재평가를 요청한다. 다음 관측에서 횟수를 초기화하고 필수 검사를 다시 적용한다. 프로젝트 `resume`은 교정 횟수를 유지한다.
+
+[검증 범위와 다음 단계](proposals/phase-2-execution-engine-and-workflow.md#완료-체크리스트)를 확인한다.
 
 ## 상시 실행과 Node 연결
 

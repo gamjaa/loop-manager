@@ -1,5 +1,6 @@
 """Rebuild the scheduling cache from a complete base tree and PR evidence."""
 import hashlib
+import json
 import importlib.util
 from pathlib import Path
 import time
@@ -73,6 +74,9 @@ def observe(store,repository,github):
     result = synchronize(store,repository.repo,revision,files,pulls,history=history)
     for pull,task in result['open']:
         implementation.receive(store,github,pull,task)
+        current=store.task(repository.repo,task)
+        if current['status'] in ('READY','VERIFYING','REVIEWING','BLOCKED') and not pull.get('draft'):
+            github.set_draft(pull,True)
     return result
 
 
@@ -100,7 +104,7 @@ def synchronize(store,repo,revision,files,pulls,*,history=(),complete=True):
     if errors:
         raise ValueError(', '.join(errors))
     versions = {path:hashlib.sha256(text.encode()).hexdigest() for path,text in files.items()}
-    specs = {d['owner']:versions[d['path']] for d in docs.values() if d['kind']=='SPEC'}
+    specs = {d['owner']:d['path'] for d in docs.values() if d['kind']=='SPEC'}
     owners = {key:d['owner'] for key,d in docs.items() if d['kind']=='TASK'}
     opened = []
     with store.transaction() as db:
@@ -112,7 +116,7 @@ def synchronize(store,repo,revision,files,pulls,*,history=(),complete=True):
             db.execute("""INSERT INTO requirements(repo,requirement_id,source_path,source_oid,spec_oid)
                           VALUES(?,?,?,?,?) ON CONFLICT(repo,requirement_id) DO UPDATE SET
                           source_path=excluded.source_path,source_oid=excluded.source_oid,spec_oid=excluded.spec_oid""",
-                       (repo,key,d['path'],versions[d['path']],specs.get(key)))
+                       (repo,key,d['path'],versions[d['path']],versions.get(specs.get(key))))
         for key,owner in owners.items():
             d = docs[key]
             if previous.get(key,owner)!=owner:
@@ -124,15 +128,30 @@ def synchronize(store,repo,revision,files,pulls,*,history=(),complete=True):
                           complexity=excluded.complexity,risk=excluded.risk,priority=excluded.priority""",
                        (repo,key,owner,d['path'],versions[d['path']],d['title'],packed(d['depends_on']),
                         d['complexity'],d['risk'],d['priority'],'loop-manager/'+key))
-            fingerprint = hashlib.sha256(packed([versions[d['path']],versions[docs[owner]['path']],
-                                                  specs.get(owner)]).encode()).hexdigest()
+            sources=[d['path'],docs[owner]['path'],specs.get(owner)]
+            text='\n'.join(files[p] for p in sources if p)
+            basis=[versions.get(p) for p in sources]
+            common=[versions.get(p) for p in ('docs/PRODUCT.md','docs/ARCHITECTURE.md')]
+            related={p:v for p,v in versions.items() if p.startswith('docs/domains/') and
+                     (p in text or p.removeprefix('docs/') in text)}
+            old=db.execute("SELECT t.status,r.* FROM tasks t JOIN task_runs r USING(repo,task_id) "
+                           "WHERE repo=? AND task_id=?",(repo,key)).fetchone()
+            info=json.loads(old['worker_result'] or '{}') if old else {}
+            touched={p:versions.get(p) for p in info.get('domains',{})}
+            recheck=old and old['status']=='PR_OPEN' and info.get('basis')==basis
+            common_only=recheck and info.get('related')==related and info.get('domains')==touched
+            info.update(basis=basis,common=common,related=related,domains=touched)
+            fingerprint=store.specification(info)
             changed = db.execute("""INSERT INTO task_runs(repo,task_id,specification_fingerprint) VALUES(?,?,?)
                           ON CONFLICT(repo,task_id) DO UPDATE SET specification_fingerprint=excluded.specification_fingerprint,
                           generation=generation+1,input_fingerprint=NULL WHERE specification_fingerprint IS NOT
                           excluded.specification_fingerprint""",(repo,key,fingerprint))
-            if changed.rowcount and key in previous:
-                db.execute("UPDATE tasks SET status='READY',wait_reason=NULL WHERE repo=? AND task_id=? "
-                           "AND status IN ('WORKING','VERIFYING','REVIEWING')",(repo,key))
+            if changed.rowcount:
+                if old and old['status'] not in ('MERGED','CANCELLED'):
+                    verify=recheck or old['manual_mode']=='SUBMITTED'
+                    store.restart(db,repo,key,'VERIFYING' if verify else 'READY',
+                                  '공통 문서 변경' if common_only else '명세 변경')
+                db.execute("UPDATE task_runs SET worker_result=? WHERE repo=? AND task_id=?",(packed(info),repo,key))
         for key,message in invalid.items():
             db.execute("UPDATE tasks SET wait_reason=?,ready_at=NULL WHERE repo=? AND task_id=?",(message,repo,key))
         retired = dict(rules.path_ids(history))
@@ -147,6 +166,14 @@ def synchronize(store,repo,revision,files,pulls,*,history=(),complete=True):
                 implementation.record_pull(db,repo,pull,task)
                 if pull['state']=='open':
                     opened.append((pull,task))
+                    head=pull['head']['sha']
+                    row=db.execute("SELECT t.status,r.candidate_sha,r.worker_result FROM tasks t JOIN task_runs r USING(repo,task_id) "
+                                   "WHERE repo=? AND task_id=?",(repo,task)).fetchone()
+                    last=json.loads(row['worker_result'] or '{}').get('remote')
+                    if row['status'] in ('BLOCKED','PR_OPEN') and row['candidate_sha'] and head not in (last,row['candidate_sha']):
+                        store.restart(db,repo,task,'VERIFYING','사용자 변경')
+                    elif row['status']=='PR_OPEN' and pull.get('mergeable') is False:
+                        store.restart(db,repo,task,'READY','충돌 해결')
         for key in previous.keys()-owners.keys()-invalid.keys():
             store.cancel(repo,key,revision,'base 문서 삭제',transaction=db)
         completed = {r[0] for r in db.execute("SELECT task_id FROM tasks WHERE repo=? AND status='MERGED'",(repo,))}
@@ -163,6 +190,17 @@ def synchronize(store,repo,revision,files,pulls,*,history=(),complete=True):
             elif key not in docs and row['status']=='ACTIVE':
                 db.execute("UPDATE requirements SET status='WITHDRAWN' WHERE repo=? AND requirement_id=?",(repo,key))
                 cancelled.add(key)
+        for request in db.execute("SELECT r.*,t.status FROM task_runs r JOIN tasks t USING(repo,task_id) "
+                                  "WHERE repo=? AND request_kind IS NOT NULL",(repo,)).fetchall():
+            key=request['task_id']
+            manual=request['request_kind']=='manual_complete'
+            if key in owners and key not in completed|cancelled and (manual or request['status']=='BLOCKED'):
+                verify=manual or request['manual_mode']=='SUBMITTED' or request['last_error']=='verify'
+                store.restart(db,repo,key,'VERIFYING' if verify else 'READY')
+                store.finish_request_in(db,repo,key,request['request_id'],'제출 검증 예약' if manual else '차단 재평가 예약',
+                                        manual_mode='SUBMITTED' if manual else None)
+            else:
+                store.finish_request_in(db,repo,key,request['request_id'],'현재 Task 상태 확인 필요')
         graph,errors = rules.dependency_graph(docs,completed,cancelled)
         uncovered,ac_errors = rules.coverage(docs,cancelled=cancelled)
         errors.extend(invalid.values())
@@ -184,10 +222,16 @@ def synchronize(store,repo,revision,files,pulls,*,history=(),complete=True):
                           WHERE repo=? AND task_id=? AND (wait_reason IS NOT 'PUBLISH' OR ? IS NOT NULL)""",
                        (reason,reason,time.time(),repo,key,reason))
         # Loss of external prerequisite evidence can invalidate an unchanged Task.
-        waiting = db.execute("""SELECT repo,task_id FROM tasks WHERE repo=? AND ready_at IS NULL
-                                AND status IN ('WORKING','VERIFYING','REVIEWING')""",(repo,)).fetchall()
-        db.executemany("UPDATE task_runs SET generation=generation+1,input_fingerprint=NULL "
-                       "WHERE repo=? AND task_id=?",waiting)
-        db.executemany("UPDATE tasks SET status='READY' WHERE repo=? AND task_id=?",waiting)
+        waiting = db.execute("""SELECT repo,task_id,manual_mode,status,input_fingerprint
+                                FROM tasks JOIN task_runs USING(repo,task_id)
+                                WHERE repo=? AND ready_at IS NULL AND status IN ('WORKING','VERIFYING','REVIEWING')""",
+                             (repo,)).fetchall()
+        for _,task,mode,status,fingerprint in waiting:
+            resume='VERIFYING' if mode=='SUBMITTED' else 'READY'
+            if status==resume and fingerprint is None:
+                continue
+            db.execute("UPDATE task_runs SET generation=generation+1,input_fingerprint=NULL "
+                       "WHERE repo=? AND task_id=?",(repo,task))
+            db.execute("UPDATE tasks SET status=? WHERE repo=? AND task_id=?",(resume,repo,task))
         db.execute("UPDATE projects SET observed_base_sha=?,last_error=NULL WHERE repo=?",(revision,repo))
     return dict(uncovered=uncovered,graph=graph,errors=errors,completed=completed,cancelled=cancelled,open=opened)

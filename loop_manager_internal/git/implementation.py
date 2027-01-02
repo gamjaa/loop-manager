@@ -47,6 +47,12 @@ def classify(pull,repo,base,owners):
     return task
 
 
+def check_publication(pull,repo,base,owner,task,head):
+    if (classify(pull,repo,base,{task:owner})!=task or pull['state']!='open' or pull['draft']
+            or pull['head']['sha']!=head or json.loads(METADATA.search(pull['body'])[1]).get('validated_head')!=head):
+        raise ValueError('구현 PR 게시 결과 불일치')
+
+
 def record_pull(db,repo,pull,task):
     head = pull['head']['sha']
     validated = json.loads(METADATA.search(pull['body'])[1]).get('validated_head')
@@ -71,7 +77,7 @@ def record_pull(db,repo,pull,task):
                        (head,repo,task))
     elif state=='OPEN':
         db.execute("UPDATE tasks SET pr_url=?,status='PR_OPEN' WHERE repo=? AND task_id=? "
-                   "AND status='READY'",(pull['html_url'],repo,task))
+                   "AND status='READY' AND pr_url IS NULL",(pull['html_url'],repo,task))
 
 
 MARKER=re.compile(r'^<!-- loop-manager:note ([a-f0-9]{32}) (\S+) (CORRECTION|SUGGESTION|USER_DECISION) -->\n')
@@ -118,9 +124,14 @@ def receive(store,github,pull,scope):
             decision=kind=='USER_DECISION'
             inserted=db.execute("INSERT INTO external_jobs(job_key,repo,kind,target,expected_input,remote_result,state) "
                                 "VALUES(?,?,?,?,?,?,?) ON CONFLICT(job_key) DO UPDATE SET kind='decision',state='OBSERVED',remote_result=NULL "
-                                "WHERE external_jobs.kind='note' AND excluded.kind='decision'",
-                                (key,repo,'decision' if decision else 'note',scope,head,None if decision else text,
+                                "WHERE external_jobs.kind IN ('note','correction') AND excluded.kind='decision'",
+                                (key,repo,{'USER_DECISION':'decision','CORRECTION':'correction','SUGGESTION':'note'}[kind],scope,head,None if decision else text,
                                  'OBSERVED' if decision else 'PENDING'))
+            if kind=='CORRECTION' and inserted.rowcount and not question:
+                row=db.execute('SELECT status,block_reason FROM tasks WHERE repo=? AND task_id=?',(repo,scope)).fetchone()
+                if (row and row[0] in ('PR_OPEN','BLOCKED','READY','VERIFYING','REVIEWING')
+                        and '사용자 판단 필요' not in (row[1] or '') and 'USER_DECISION' not in (row[1] or '')):
+                    store.restart(db,repo,scope,'READY','PR 변경 요청')
             if not decision or not inserted.rowcount:
                 continue
             reason=f'{scope} PR #{number} 사용자 판단 필요: {text}'
@@ -128,7 +139,7 @@ def receive(store,github,pull,scope):
                                "AND status NOT IN ('MERGED','CANCELLED')",(reason,repo,scope))
             if not changed.rowcount:
                 continue
-            db.execute('UPDATE task_runs SET generation=generation+1,worker_result=NULL WHERE repo=? AND task_id=?',
+            db.execute('UPDATE task_runs SET generation=generation+1 WHERE repo=? AND task_id=?',
                        (repo,scope))
             store.notify(db,key,repo,scope,reason)
             question=key,reason

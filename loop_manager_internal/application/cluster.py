@@ -221,6 +221,8 @@ def remote(url,token):
 
 def listen(name,request,state,root,settings,runtime,stop,*,child=False):
     cap=node.capabilities(settings)
+    # The standalone executor requires the local Store until distributed workspaces are connected.
+    cap["roles"]=[]
     def send(route,**data):
         return request(route,dict(name=name,protocol=PROTOCOL,runtime=runtime,**data))
     pending=state/'reports'

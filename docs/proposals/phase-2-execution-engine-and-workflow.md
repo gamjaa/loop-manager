@@ -418,9 +418,17 @@ Manager는 필수 Verify 실행 전에 원격 `base`와 후보의 **필수 Verif
 
 ### 2-2. 단독 실행과 구현 PR
 
-- [ ] 공통 엔진 기반 단독 실행에서 Task 배정, 우선순위 상속(`CANCELLED`·`BLOCKED` 후속 제외), Worker 구현·제품 문서 갱신, 최초 후보 재점검, Verify, Reviewer, 구현 PR 생성까지 연결했다. 수동 제출(`manual start` 예약·브랜치 반환 → `manual complete`)도 필수 Verify와 리뷰를 통과해야 한다.
-- [ ] `docs/changes/**` 편집 차단, Domain 구조 변경 제한, `PRODUCT.md`/`ARCHITECTURE.md` 변경 시 `PR_OPEN` 경량 재확인 및 무관한 Domain 변경 비영향, Worker의 `scripts/verify.*` 무단 수정 차단(`USER_DECISION`)을 확인했다.
-- [ ] 검토 자료 제공, 변경 없는 교정 중단, 단계별 실패·합산 교정 상한, 차단·재개와 PR 피드백 중복 처리를 확인했다.
+- [x] 공통 엔진 기반 단독 실행에서 Task 배정, 우선순위 상속(`CANCELLED`·`BLOCKED` 후속 제외), Worker 구현·제품 문서 갱신, 최초 후보 재점검, Verify, Reviewer, 구현 PR 생성까지 연결했다. 수동 제출(`manual start` 예약·브랜치 반환 → `manual complete`)도 필수 Verify와 리뷰를 통과해야 한다.
+- [x] `docs/changes/**` 편집 차단, Domain 구조 변경 제한, `PRODUCT.md`/`ARCHITECTURE.md` 변경 시 `PR_OPEN` 경량 재확인 및 무관한 Domain 변경 비영향, Worker의 `scripts/verify.*` 무단 수정 차단(`USER_DECISION`)을 확인했다.
+- [x] 검토 자료 제공, 변경 없는 교정 중단, 단계별 실패·합산 교정 상한, 차단·재개와 PR 피드백 중복 처리를 확인했다.
+
+#### 2-2 검증과 인계
+
+- `transition/document-workflow`에서 `./scripts/verify.ps1` 통과. WSL 전체 152개 통과, Windows 핵심 회귀 100개 통과·9개 건너뜀. WSL 임시 디렉터리 삭제도 확인했다.
+- 재점검에서 선행 조건을 기다린 수동 제출이 Verify부터 재개되도록 교정했다. 관련 Domain 변경 시 필수 Verify를 다시 실행하고 공통 문서만 바뀐 경우와 구분하는 회귀를 추가했다.
+- [단독 실행 회귀](../../tests/test_task_execution.py)는 1단계 공유 예제와 파서를 사용한다. 임시 Git 원격에서 격리 checkout·커밋·Push·base 통합을 실행하고 프로젝트 Verify 명령을 실제 프로세스로 확인했다. 기존 Agent의 Codex 응답과 GitHub API는 모의 처리했다.
+- 자동 구현과 수동 제출, 같은 세션 재점검·교정, 리뷰 중 변경 보존, 무관한 Domain 변경과 공통 문서 경량 재확인, Draft 전환과 복귀를 확인했다. Domain 삭제는 경로와 명시적 근거를 검사하고 의미상 분리·통합과 간접적인 테스트 약화는 Reviewer가 대조한다.
+- 다음은 2-3이다. `catalog/workflow.py`의 병합·보관 관측과 `Master.pull`·`report`를 연결해 Requirement 최종 검토, 공통 Verify 근거, 원격 보관 확인과 복구를 구현한다. Provider 교체와 무클론 관측은 각각 3·4단계에 둔다.
 
 ### 2-3. 병합과 Requirement 완료
 

@@ -87,7 +87,7 @@ def query(store, kind, repo=None):
                         else store.rows('SELECT * FROM pause_scopes'),
                 'tasks':store.rows('SELECT p.repo,p.task_id,p.title,p.status,p.wait_reason,p.pr_url,p.block_reason,'
                                    'r.generation,r.manual_mode,r.worktree,r.retry_after,r.last_error,r.request_id,'
-                                   'r.request_kind,r.request_result FROM tasks p JOIN task_runs r '
+                                   'r.failure_counts,r.correction_count,r.request_kind,r.request_result FROM tasks p JOIN task_runs r '
                                    'USING(repo,task_id)'+condition+' ORDER BY repo,task_id',parameters)}
     if kind=='usage':
         return store.rows('SELECT repo,scope,role,provider,model,COUNT(*) AS calls,'

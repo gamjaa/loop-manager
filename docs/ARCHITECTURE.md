@@ -4,6 +4,14 @@
 
 전환 브랜치의 단독 실행은 설치본에서 [공통 조율 엔진](../loop_manager_internal/application/master.py)을 호출한다. 상시 실행은 같은 엔진 앞에 [v2 전송 계층](../loop_manager_internal/application/cluster.py)을 둔다. [Git 관측](../loop_manager_internal/catalog/workflow.py)은 기존 bare mirror에서 전체 문서와 첫 부모 이력을 읽고 스킬의 순수 파서를 직접 로드한다. 구현 PR 식별·의견·사용량은 [별도 모듈](../loop_manager_internal/git/implementation.py)이 담당한다.
 
+### 단독 Task 실행 (2-2)
+
+Master.pull은 활성 Task의 직접 의존과 Requirement별 남은 Task를 따라 우선순위를 전파한다. 같은 우선순위에서는 재개·교정과 후속 단계를 먼저 처리하고 프로젝트를 순환하며 ready_at 순으로 선택한다. [로컬 Node](../loop_manager_internal/application/node.py)는 기존 Agent와 격리 Git checkout을 사용한다. 수동 예약은 배정에서 제외하고 제출은 Verify부터 시작한다. 제출 후 선행 조건을 기다린 경우에도 Verify부터 재개한다.
+
+Master.report는 배정 세대와 권한을 대조한 뒤 후보·실패 횟수·검증 근거를 같은 트랜잭션에 반영한다. 리뷰 통과 후 PUBLISH 배정에서 원격 HEAD와 작업 공간을 다시 확인한다. 구현 PR의 소속과 validated_head까지 일치해야 PR_OPEN으로 전환한다. 원격 Node의 실제 단계 실행은 아직 비활성이다.
+
+Task의 명세 지문에는 소속 변경 문서, Product·Architecture, 참조하거나 후보에서 바꾼 Domain이 들어간다. 열린 PR은 관련 변경이나 교정 요청을 관측하면 Draft로 돌린다. Product·Architecture 변경으로 재검토할 때 코드와 관련 Domain이 그대로이고 검증 명령 지문이 유지되면 이전 성공을 근거로 Reviewer가 재확인한다. 코드나 관련 Domain이 바뀌면 Verify부터 다시 실행한다.
+
 > 3절의 v4 저장 계약과 11절의 갱신 계약을 적용한다. 나머지 절은 전환 전 구조이며 단계별로 교체한다.
 
 ## 1. 구조와 책임

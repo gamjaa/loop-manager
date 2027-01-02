@@ -27,6 +27,12 @@ class Settings:
         self.max_ai = self.values.getint('loop','max_ai_calls')
         self.verify_timeout = self.values.getint('loop','verify_timeout_seconds')
         self.agent_timeout = 3600
+        self.failure_limits = {
+            'verify': self.values.getint('execution','max_consecutive_verify_failures',fallback=3),
+            'reviewer': self.values.getint('execution','max_consecutive_review_failures',fallback=3)}
+        self.max_corrections = self.values.getint('execution','max_auto_corrections',fallback=5)
+        if min(self.failure_limits.values()) < 1 or self.max_corrections < 0:
+            raise ValueError('연속 실패 한도는 양수, 교정 한도는 0 이상이어야 합니다.')
         if not 1<=self.max_ai<=128 or self.verify_timeout<1:
             raise ValueError('AI 한도는 1~128, Verify timeout은 양수여야 합니다.')
         self.telegram_token = self.values.get('telegram','token',fallback='').strip()

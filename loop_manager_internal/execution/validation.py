@@ -49,6 +49,10 @@ def verify_command(worktree,timeout):
         argv = ['pwsh','-NoProfile','-File',str(script)] if os.name=='nt' else ['bash',str(script)]
         cwd,supplied,declared_inputs = root,{},None
     environment = dict(os.environ,**supplied)
+    for key in list(environment):
+        if key.upper() in ('LOOP_MASTER_TOKEN','LOOP_NODE_TOKEN','LOOP_STATUS_TOKEN','TELEGRAM_BOT_TOKEN',
+                           'TELEGRAM_TOKEN','LOOP_TELEGRAM_TOKEN','LOOP_VERIFY_BASE_SHA','LOOP_VERIFY_HEAD_SHA'):
+            del environment[key]
     # 매 실행마다 달라지는 Manager 인계 파일은 프로젝트 검증 입력이 아니다.
     if 'LOOP_MANAGER_HANDOFF_PATH' not in supplied:
         environment.pop('LOOP_MANAGER_HANDOFF_PATH',None)

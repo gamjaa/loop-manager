@@ -301,13 +301,14 @@ class Repository:
             self.git('commit','-m',message,cwd=path)
         return self.head(path)
 
-    def publish(self,path,branch,*,published=False):
+    def publish(self,path,branch,*,published=False,authorize=None):
         self.validate_workspace(path,branch)
         if self.dirty(path):
             raise GitError('미커밋 작업을 게시 성공으로 처리할 수 없습니다.')
         candidate = self.head(path)
+        protected=('docs/changes',) if branch.startswith('loop-manager/T-') else DESIGN_PATHS
         if branch!=self.base and self.git('diff','--name-only',f'origin/{self.base}...{candidate}',
-                                          '--',*DESIGN_PATHS,cwd=path):
+                                          '--',*protected,cwd=path):
             raise GitError('확정 설계 문서 변경을 발견했습니다. 작업물을 보존하고 게시를 중단합니다.')
         key = f'push:{self.repo}:{branch}:{candidate}'
         with self.store.transaction() as db:
@@ -326,7 +327,9 @@ class Repository:
                     # Merge가 후보를 바꾸면 이전 Verify·Review를 재사용할 수 없다.
                     raise GitError('원격 사용자 변경을 Merge했습니다. 변경된 후보를 다시 검증합니다.')
             self.check_owner()
-            command(['git','push','origin',f'HEAD:refs/heads/{branch}'],cwd=path)
+            if authorize:
+                authorize()
+            command(['git','push','origin',f'{candidate}:refs/heads/{branch}'],cwd=path)
         if self.remote_head(branch) != candidate:
             raise GitError('원격 게시 결과가 아직 일치하지 않습니다.')
         with self.store.transaction() as db:
@@ -467,7 +470,7 @@ class GitHub:
     def pull(self,number):
         return self.api(f'repos/{self.repo}/pulls/{number}')
 
-    def ensure_pull(self,branch,base,title,body,*,draft=False):
+    def ensure_pull(self,branch,base,title,body,*,draft=False,expected_head=None):
         from loop_manager_internal.execution.validation_feedback import redact_secrets
         body = redact_secrets(body)
         title = redact_secrets(title)
@@ -484,6 +487,8 @@ class GitHub:
         current = self.pull(opened[0]['number'])
         if current.get('base',{}).get('ref',base)!=base:
             raise GitError('기존 PR의 base가 등록 base와 다릅니다. 사용자 PR을 보존합니다.')
+        if expected_head and (current['head']['sha']!=expected_head or current['state']!='open'):
+            raise GitError('PR 후보 변경. 사용자 편집을 보존합니다.')
         updated = managed_body(current.get('body') or '',body)
         if updated != (current.get('body') or ''):
             current = self.api(f'repos/{self.repo}/pulls/{current["number"]}',method='PATCH',payload={'body':updated})

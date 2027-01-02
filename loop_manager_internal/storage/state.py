@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing, contextmanager, nullcontext
 import json
+import hashlib
 from pathlib import Path
 import sqlite3
 import time
@@ -222,7 +223,7 @@ class Store:
     def task(self, repo, task_id):
         rows = self.rows('SELECT p.*,r.generation,r.input_fingerprint,r.worktree,r.candidate_sha,'
                          'r.manual_mode,r.request_id,r.request_kind,r.feedback_mode,r.request_result,'
-                         'r.retry_after,r.last_error,r.published,r.progress_at,r.specification_fingerprint FROM tasks p JOIN task_runs r '
+                         'r.retry_after,r.last_error,r.published,r.progress_at,r.worker_result,r.candidate_tree_sha,r.verified_base_sha,r.specification_fingerprint FROM tasks p JOIN task_runs r '
                          'USING(repo,task_id) WHERE repo=? AND task_id=?', (repo, task_id))
         if not rows:
             raise StateError(f'등록된 Task가 없습니다: {task_id}')
@@ -302,6 +303,18 @@ class Store:
         db.execute('INSERT INTO notification_outbox(event_key,repo,scope,payload,silent) VALUES(?,?,?,?,?) '
                    'ON CONFLICT(event_key) DO NOTHING', (event_key,repo,scope,redact_secrets(message),int(silent)))
 
+    @staticmethod
+    def specification(info):
+        return hashlib.sha256(packed([info[k] for k in ('basis','common','related','domains')]).encode()).hexdigest()
+
+    @staticmethod
+    def restart(db,repo,task,status,reason=None):
+        db.execute("UPDATE tasks SET status=?,block_reason=NULL,wait_reason=NULL WHERE repo=? AND task_id=?",
+                   (status,repo,task))
+        db.execute("UPDATE task_runs SET generation=generation+1,input_fingerprint=NULL,failure_counts='{}',"
+                   "failure_evidence=NULL,correction_count=0,last_error=?,retry_after=NULL WHERE repo=? AND task_id=?",
+                   (reason,repo,task))
+
     def request(self, repo, task_id, kind):
         if kind not in ('unblock','manual_start','manual_complete'):
             raise ValueError('지원하지 않는 Task 요청입니다.')
@@ -323,7 +336,7 @@ class Store:
             if kind == 'manual_start':
                 if db.execute("SELECT 1 FROM pause_scopes WHERE repo IN ('*',?) AND paused=1",(repo,)).fetchone():
                     raise StateError('일시중지 상태입니다.')
-                if row['status'] != 'READY' or row['manual_mode'] is not None:
+                if row['status'] != 'READY' or row['manual_mode'] is not None or row['worktree'] or row['candidate_sha']:
                     raise StateError('자동 실행이 예약되지 않은 READY Task만 수동 준비할 수 있습니다.')
                 if row['ready_at'] is None or row['wait_reason']:
                     raise StateError('문서 확인과 선행 작업 완료가 필요합니다.')
@@ -359,16 +372,16 @@ class Store:
                    (result,feedback,manual_mode,worktree,repo,task_id,request_id))
         return True
 
-    def claim(self, repo, task_id, expected_status, next_status, fingerprint, *, transaction=None):
+    def claim(self, repo, task_id, expected_status, next_status, fingerprint, *, publishing=False, transaction=None):
         with (self.transaction() if transaction is None else nullcontext(transaction)) as db:
             if not db.execute('SELECT 1 FROM projects WHERE repo=? AND enabled=1',(repo,)).fetchone():
                 return None
             if db.execute("SELECT 1 FROM pause_scopes WHERE repo IN ('*',?) AND paused=1", (repo,)).fetchone():
                 return None
             row = db.execute('SELECT r.* FROM task_runs r JOIN tasks p USING(repo,task_id) '
-                             'WHERE repo=? AND task_id=? AND p.status=? AND p.wait_reason IS NULL AND p.ready_at IS NOT NULL '
+                             'WHERE repo=? AND task_id=? AND p.status=? AND p.wait_reason IS ? AND p.ready_at IS NOT NULL '
                              'AND (r.retry_after IS NULL OR r.retry_after<=?)',
-                             (repo,task_id,expected_status,time.time())).fetchone()
+                             (repo,task_id,expected_status,'PUBLISH' if publishing else None,time.time())).fetchone()
             if row is None or row['manual_mode']=='MANUAL_WORKING':
                 return None
             changed = db.execute('UPDATE tasks SET status=? WHERE repo=? AND task_id=? AND status=?',
@@ -376,9 +389,8 @@ class Store:
             if not changed:
                 return None
             generation = row['generation'] + 1
-            previous=row['last_error'] if expected_status==next_status and row['input_fingerprint']==fingerprint else None
-            db.execute('UPDATE task_runs SET generation=?,input_fingerprint=?,retry_after=NULL,last_error=? '
-                       'WHERE repo=? AND task_id=?', (generation,fingerprint,previous,repo,task_id))
+            db.execute('UPDATE task_runs SET generation=?,input_fingerprint=?,retry_after=NULL '
+                       'WHERE repo=? AND task_id=?', (generation,fingerprint,repo,task_id))
             if expected_status=='READY':
                 db.execute('UPDATE task_runs SET progress_at=? WHERE repo=? AND task_id=?',(time.time(),repo,task_id))
             return generation

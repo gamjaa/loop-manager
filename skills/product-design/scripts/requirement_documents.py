@@ -130,6 +130,7 @@ def parse_document(path, text, *, strict=True):
                 raise ValueError(f"missing {name}")
     if kind == "TASK":
         result.update(task_fields(text))
+        result["implementation"] = sections.get("Implementation", "")
         if strict:
             for name in ("Progress", "Decision Log"):
                 if name in sections:

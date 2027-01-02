@@ -1,8 +1,8 @@
 # Loop Manager
 
-이 전환 브랜치는 [2-1 공통 실행 계약](docs/proposals/phase-2-execution-engine-and-workflow.md#2-1에서-고정할-공통-계약)까지 구현했다. 설치본과 Master가 같은 SQLite v4와 조율 엔진을 사용한다. Git 문서와 구현 PR을 관측하고 로컬·원격 v2의 배정과 보고를 모의 실행기로 검증한다.
+이 전환 브랜치는 [2-2 단독 실행과 구현 PR](docs/proposals/phase-2-execution-engine-and-workflow.md#2-2-단독-실행과-구현-pr)까지 구현했다. 설치본과 Master가 같은 SQLite v4와 조율 엔진을 사용한다. 단독 실행은 Task 배정부터 Worker 구현·재점검, 필수 Verify, Reviewer 판정과 구현 PR 게시까지 처리한다. 수동으로 Push한 Task도 Verify와 리뷰를 거친다.
 
-**운영 전환은 4단계 완료 후에 진행한다.** 실제 Worker·Verify·Reviewer와 구현 PR 게시는 2-2에서 연결한다. [전환 환경 준비](docs/OPERATIONS.md#전환-환경-준비)를 먼저 확인한다.
+**운영 전환은 4단계 완료 후에 진행한다.** 분산 배정과 결과 보고는 v2 모의 실행기로 검증했다. [전환 환경 준비](docs/OPERATIONS.md#전환-환경-준비)를 먼저 확인한다.
 
 ## 설치
 

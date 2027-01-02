@@ -4,6 +4,11 @@
 max_ai_calls = 3
 verify_timeout_seconds = 600
 
+[execution]
+max_consecutive_verify_failures = 3
+max_consecutive_review_failures = 3
+max_auto_corrections = 5
+
 [telegram]
 ; 둘 다 비우면 미사용. 하나만 입력하면 설정 오류다.
 token =
